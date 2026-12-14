@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="id" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>DURIAN HOUSE — Durian Pilihan, Langsung dari Rumah</title>
+  <meta name="description" content="Pesan durian Montong, Musang King, Bawor, dan Lokal. Harga per kg, ditimbang langsung, ambil di rumah.">
+  <meta name="theme-color" content="#12130F">
+  <meta property="og:title" content="DURIAN HOUSE"><meta property="og:description" content="Durian pilihan, langsung dari rumah.">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ccircle cx='50' cy='50' r='44' fill='%238DA63A'/%3E%3Ccircle cx='50' cy='54' r='20' fill='%23F5B82E'/%3E%3C/svg%3E">
+  <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="preconnect" href="https://script.google.com">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Poppins:wght@600;700&display=swap" rel="stylesheet">
+  <script>try { var t = localStorage.getItem('dh_theme'); if (t) document.documentElement.setAttribute('data-theme', JSON.parse(t)); } catch (e) {}</script>
+  <link rel="stylesheet" href="css/style.css">
+  <script src="js/config.js"></script>
+  <script>
+    /* Prefetch katalog sekarang (paralel dengan CSS/JS) agar tidak menunggu skrip aplikasi. */
+    (function () {
+      var u = (window.DH_CONFIG || {}).GAS_URL || '';
+      if (/^https:\/\/script\.google\.com\/(a\/macros\/[^/]+\/|macros\/)s\/[^/]+\/exec$/.test(u)) {
+        window.__katalog = fetch(u + '?action=getCatalog').then(function (r) { return r.json(); }).catch(function () { return null; });
+      }
+    })();
+  </script>
+</head>
+<body>
+  <div class="shell" id="shell">
+    <header class="topbar" id="topbar"></header>
+    <main id="app-container">
+      <section class="page active" id="page-home" aria-label="Beranda"><div class="skel"></div><div class="skel"></div></section>
+      <section class="page" id="page-promo" aria-label="Promo"></section>
+      <section class="page" id="page-orders" aria-label="Status pesanan"></section>
+      <section class="page" id="page-fav" aria-label="Favorit"></section>
+      <section class="page" id="page-detail" aria-label="Detail produk"></section>
+      <section class="page" id="page-cart" aria-label="Keranjang dan checkout"></section>
+      <section class="page" id="page-staf" aria-label="Panel staf"></section>
+    </main>
+    <nav class="bottom-nav" id="bottomNav" aria-label="Navigasi utama"></nav>
+  </div>
+  <div id="modal-root"></div>
+  <div class="toasts" id="toasts" role="status" aria-live="polite"></div>
+  <noscript><p style="padding:24px;color:#fff;background:#12130F">Aktifkan JavaScript untuk memesan durian.</p></noscript>
+  <script src="js/core.js"></script>
+  <script src="js/pelanggan.js"></script>
+  <script src="js/staf.js"></script>
+  <script src="js/staf2.js"></script>
+  <script src="js/main.js"></script>
+</body>
+</html>
