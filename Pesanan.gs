@@ -1,12 +1,16 @@
-/** Pesanan.gs — pesanan online, timbang, pembayaran, status, POS kasir, pelanggan, invoice PDF, kedaluwarsa. */
+/** Pesanan.gs — pesanan online, timbang, pembayaran, status, POS kasir, pelanggan, invoice PDF, kedaluwarsa.
+ *  Optimasi: konteks malas (baca tabel hanya bila dipakai), respons "patch" untuk aksi staf, tulis batch,
+ *  cache stok inkremental, cache antrian & pesanan pelanggan. */
 
 /* ---------- konteks & tampilan ---------- */
 
+/** Tabel dibaca HANYA saat properti diakses (dan cukup sekali per eksekusi berkat memo). */
 function konteks_() {
-  const k = { detail: {}, bayar: {}, pel: {}, produk: petaProduk_() };
-  bacaTabel_('Detail_Pesanan').forEach(function (x) { (k.detail[x.no_transaksi] = k.detail[x.no_transaksi] || []).push(x); });
-  bacaTabel_('Pembayaran').forEach(function (x) { k.bayar[x.no_transaksi] = x; });
-  bacaTabel_('Pelanggan').forEach(function (x) { k.pel[x.id_pelanggan] = x; });
+  const k = {}, lazy = function (n, fn) { let v; Object.defineProperty(k, n, { get: function () { return v || (v = fn()); }, enumerable: true }); };
+  lazy('detail', function () { const m = {}; bacaTabel_('Detail_Pesanan').forEach(function (x) { (m[x.no_transaksi] = m[x.no_transaksi] || []).push(x); }); return m; });
+  lazy('bayar', function () { const m = {}; bacaTabel_('Pembayaran').forEach(function (x) { m[x.no_transaksi] = x; }); return m; });
+  lazy('pel', function () { const m = {}; bacaTabel_('Pelanggan').forEach(function (x) { m[x.id_pelanggan] = x; }); return m; });
+  lazy('produk', petaProduk_);
   return k;
 }
 
@@ -27,11 +31,21 @@ function tampil_(p, k, staf) {
   return o;
 }
 
+/** Respons ringan untuk aksi staf: klien sudah memperbarui tampilan secara optimistis, ini hanya angka otoritatif. */
+function patch_(p, b, items) {
+  b = b || {};
+  const o = { no_transaksi: String(p.no_transaksi), status_pesanan: p.status_pesanan, status_bayar: p.status_bayar, total_akhir: p.total_akhir === '' ? null : N(p.total_akhir),
+    diskon: N(p.diskon), diskon_manual: N(p.diskon_manual), batas_reservasi: p.batas_reservasi || '', metode: b.metode || '', ada_bukti: !!b.id_bukti };
+  if (items) o.items = items;
+  return o;
+}
+
 function cariPesanan_(no) {
   const p = bacaTabel_('Pesanan').filter(function (x) { return String(x.no_transaksi) === String(no); })[0];
   if (!p) throw galat_('Pesanan tidak ditemukan.');
   return p;
 }
+function bersihCachePesanan_(no) { hapusCacheOrder_(no); hapusCacheAntrian_(); }
 
 /** Pelanggan dapat melihat pesanan hanya dengan token_akses perangkat ATAU nomor WhatsApp yang cocok (PRD §3). */
 function izinPelanggan_(p, d, k) {
@@ -48,14 +62,17 @@ function getOrder(d) {
   return tampil_(p, k, false);
 }
 
-/** Batch untuk polling: [{no_transaksi, token_akses}] → pesanan yang cocok (satu panggilan). */
+/** Polling pelanggan. Tiap pesanan di-cache 30 dtk (token ikut disimpan untuk pemeriksaan akses) → umumnya 0 baca Sheets. */
 function getOrders(d) {
-  const k = konteks_(), peta = {};
-  bacaTabel_('Pesanan').forEach(function (p) { peta[String(p.no_transaksi)] = p; });
-  const hasil = [], hilang = [];
+  const cache = CacheService.getScriptCache(), hasil = [], hilang = [];
+  let k = null, peta = null;
   (Array.isArray(d.daftar) ? d.daftar : []).slice(0, 20).forEach(function (c) {
-    const p = peta[String(c.no_transaksi)];
-    if (p && c.token_akses && String(c.token_akses) === String(p.token_akses)) hasil.push(tampil_(p, k, false)); else hilang.push(c.no_transaksi);
+    const no = String(c.no_transaksi || ''), token = String(c.token_akses || ''), hit = no ? cache.get('ord_' + no) : null;
+    if (hit) { const o = JSON.parse(hit); if (token && o.t === token) { hasil.push(o.v); return; } hilang.push(no); return; }
+    if (!peta) { peta = {}; bacaTabel_('Pesanan').forEach(function (p) { peta[String(p.no_transaksi)] = p; }); k = konteks_(); }
+    const p = peta[no];
+    if (p && token && token === String(p.token_akses)) { const v = tampil_(p, k, false); hasil.push(v); try { cache.put('ord_' + no, JSON.stringify({ t: token, v: v }), 30); } catch (e) { /* abaikan */ } }
+    else hilang.push(no);
   });
   return { ditemukan: hasil, hilang: hilang };
 }
@@ -80,6 +97,7 @@ function bangunDetail_(no, items, produk, mode) {
   });
   return { rows: rows, subtotal: subtotal, promo: promo };
 }
+function deltaStok_(rows, tanda) { const d = {}; rows.forEach(function (r) { d[r.id_produk] = (d[r.id_produk] || 0) + tanda * N(r.jumlah_buah); }); return d; }
 
 function batasDiskon_(sesi, subtotal) {
   if (sesi && sesi.peran === 'owner') return subtotal;
@@ -156,24 +174,24 @@ function createOrder(d) {
   if (!/^[A-Za-z0-9-]{20,64}$/.test(String(d.token_akses || ''))) throw galat_('Token perangkat tidak valid.');
   const ambil = Utilities.parseDate(d.waktu_ambil, tz_(), 'yyyy-MM-dd HH:mm');
   return withLock_(function () {
-    const k0 = konteks_();
+    const k = konteks_(), pesananAda = bacaTabel_('Pesanan');
     // Idempoten: token + WA yang sama = kirim ulang (mis. timeout jaringan) → kembalikan pesanan yang sudah ada.
-    const ulang = bacaTabel_('Pesanan').filter(function (p) { return String(p.token_akses) === d.token_akses; })[0];
-    if (ulang) { if (wa62_((k0.pel[ulang.id_pelanggan] || {}).no_wa) !== wa) throw galat_('Token perangkat tidak valid.'); return tampil_(ulang, k0, false); }
+    const ulang = pesananAda.filter(function (p) { return String(p.token_akses) === d.token_akses; })[0];
+    if (ulang) { if (wa62_((k.pel[ulang.id_pelanggan] || {}).no_wa) !== wa) throw galat_('Token perangkat tidak valid.'); return tampil_(ulang, k, false); }
 
-    const produk = k0.produk, stok = hitungStok_();
+    const produk = k.produk, stok = hitungStok_();
     const no = nomorBaru_(), det = bangunDetail_(no, d.items, produk, 'ONLINE');
     cekStok_(det.rows, stok, produk);
-    const jam = N(pengaturan_().RESERVASI_JAM) || 2, idPel = upsertPelanggan_(nama, wa);
-    const bayarNom = det.subtotal - det.promo;
+    bacaTabel_('Pembayaran');   // muat memo agar tulis berikutnya menjaga memo tetap koheren (tanpa baca ulang)
+    const jam = N(pengaturan_().RESERVASI_JAM) || 2, idPel = upsertPelanggan_(nama, wa), nominal = det.subtotal - det.promo;
     tambahBaris_('Pesanan', [{
-      no_transaksi: no, token_akses: d.token_akses, waktu: nowIso_(), id_pelanggan: idPel, sumber: 'ONLINE', total_perkiraan: bayarNom, diskon: det.promo, total_akhir: '',
+      no_transaksi: no, token_akses: d.token_akses, waktu: nowIso_(), id_pelanggan: idPel, sumber: 'ONLINE', total_perkiraan: nominal, diskon: det.promo, total_akhir: '',
       status_pesanan: STATUS.TIMBANG, status_bayar: 'Belum Bayar', batas_reservasi: metode === 'Tunai' ? new Date(ambil.getTime() + jam * 3600000).toISOString() : '',
       id_invoice: '', dibuat_oleh: 'pelanggan', catatan: catatan, waktu_ambil: d.waktu_ambil, diskon_manual: 0
     }]);
     tambahBaris_('Detail_Pesanan', det.rows);
-    tambahBaris_('Pembayaran', [{ id_bayar: uid_('B-'), no_transaksi: no, waktu: '', metode: metode, nominal: bayarNom, id_bukti: '', status: 'Menunggu', diverifikasi_oleh: '' }]);
-    hapusCacheStok_(); catatLog_('pelanggan', 'ORDER', no + ' ' + nama);
+    tambahBaris_('Pembayaran', [{ id_bayar: uid_('B-'), no_transaksi: no, waktu: '', metode: metode, nominal: nominal, id_bukti: '', status: 'Menunggu', diverifikasi_oleh: '' }]);
+    ubahCacheStok_(deltaStok_(det.rows, -1)); hapusCacheAntrian_(); catatLog_('pelanggan', 'ORDER', no + ' ' + nama);
     return tampil_(cariPesanan_(no), konteks_(), false);
   });
 }
@@ -192,14 +210,14 @@ function uploadBukti(d) {
     if (b.id_bukti) { try { DriveApp.getFileById(b.id_bukti).setTrashed(true); } catch (e) { /* berkas lama sudah hilang */ } }
     ubahBaris_('Pembayaran', b._baris, { id_bukti: f.getId(), status: 'Menunggu Verifikasi' });
     ubahBaris_('Pesanan', p._baris, { status_pesanan: STATUS.VERIF });
-    catatLog_('pelanggan', 'BUKTI', p.no_transaksi);
-    return tampil_(cariPesanan_(p.no_transaksi), konteks_(), false);
+    bersihCachePesanan_(p.no_transaksi); catatLog_('pelanggan', 'BUKTI', p.no_transaksi);
+    return patch_(p, b);
   });
 }
 
 /* ---------- staf: antrian, daftar, timbang, bayar, status ---------- */
 
-function antrian() {
+function hitungAntrian_() {
   const o = { menunggu_timbang: 0, menunggu_verifikasi: 0, menunggu_bayar: 0, terbaru: '' };
   bacaTabel_('Pesanan').forEach(function (p) {
     if (p.status_pesanan === STATUS.TIMBANG) { o.menunggu_timbang++; if (String(p.waktu) > o.terbaru) o.terbaru = String(p.waktu); }
@@ -209,19 +227,25 @@ function antrian() {
   o.total = o.menunggu_timbang + o.menunggu_verifikasi;
   return o;
 }
+/** Polling staf tiap 45 dtk: hasil di-cache 20 dtk dan dihapus setiap ada perubahan pesanan. */
+function antrian() {
+  const c = CacheService.getScriptCache(), h = c.get('dh_antrian');
+  if (h) return JSON.parse(h);
+  const o = hitungAntrian_(); try { c.put('dh_antrian', JSON.stringify(o), 20); } catch (e) { /* abaikan */ }
+  return o;
+}
 
-function listPesanan(d, sesi) {
+function listPesanan(d) {
   const k = konteks_(), q = String(d.q || '').trim().toLowerCase();
-  let list = bacaTabel_('Pesanan').filter(function (p) {
+  const list = bacaTabel_('Pesanan').filter(function (p) {
     if (d.status && d.status !== 'Semua' && p.status_pesanan !== d.status) return false;
     if (d.sumber && p.sumber !== d.sumber) return false;
     if (d.dari && tglStr_(new Date(p.waktu)) < d.dari) return false;
     if (d.sampai && tglStr_(new Date(p.waktu)) > d.sampai) return false;
     if (q) { const pel = k.pel[p.id_pelanggan] || {}; if ((String(p.no_transaksi) + ' ' + (pel.nama || '') + ' ' + (pel.no_wa || '')).toLowerCase().indexOf(q) < 0) return false; }
     return true;
-  });
-  list.sort(function (a, b) { return String(b.waktu).localeCompare(String(a.waktu)); });
-  return { pesanan: list.slice(0, 200).map(function (p) { return tampil_(p, k, true); }), total: list.length, antrian: antrian() };
+  }).sort(function (a, b) { return String(b.waktu).localeCompare(String(a.waktu)); });
+  return { pesanan: list.slice(0, 200).map(function (p) { return tampil_(p, k, true); }), total: list.length, antrian: hitungAntrian_() };
 }
 
 function ambilPesananStaf_(no) { return cariPesanan_(String(no || '').trim().toUpperCase()); }
@@ -230,36 +254,36 @@ function timbang(d, sesi) {
   return withLock_(function () {
     const k = konteks_(), p = ambilPesananStaf_(d.no_transaksi);
     if ([STATUS.TIMBANG, STATUS.BAYAR, STATUS.VERIF].indexOf(p.status_pesanan) < 0 || p.status_bayar === 'Lunas') throw galat_('Pesanan ini tidak dapat ditimbang ulang.');
-    const det = k.detail[p.no_transaksi] || [];
+    const det = k.detail[p.no_transaksi] || [], b = k.bayar[p.no_transaksi], ubah = [], items = [];
     let subtotal = 0, promo = 0;
     det.forEach(function (x) {
       const kg = angka_((d.kg || {})[x.id_detail], 'Berat timbangan', 0.1, 100), sub = bulat_(N(x.harga_kg) * kg);
       subtotal += sub; promo += bulat_(sub * N(x.promo_persen) / 100);
-      ubahBaris_('Detail_Pesanan', x._baris, { kg_aktual: kg, subtotal: sub });
+      ubah.push({ o: x, f: { kg_aktual: kg, subtotal: sub } }); items.push({ id_detail: x.id_detail, kg_aktual: kg, subtotal: sub });
     });
     const manual = cekDiskonManual_(d.diskon_manual, sesi, subtotal, promo), total = Math.max(0, subtotal - promo - manual);
-    const b = k.bayar[p.no_transaksi], jam = N(pengaturan_().RESERVASI_JAM) || 2, f = { total_akhir: total, diskon: promo + manual, diskon_manual: manual };
+    const jam = N(pengaturan_().RESERVASI_JAM) || 2, f = { total_akhir: total, diskon: promo + manual, diskon_manual: manual };
     if (p.status_pesanan === STATUS.TIMBANG) { f.status_pesanan = STATUS.BAYAR; if (b.metode !== 'Tunai') f.batas_reservasi = new Date(Date.now() + jam * 3600000).toISOString(); }
-    ubahBaris_('Pesanan', p._baris, f);
-    ubahBaris_('Pembayaran', b._baris, { nominal: total });
-    hapusCacheStok_(); catatLog_(sesi.username, 'TIMBANG', p.no_transaksi + ' total ' + total);
-    return tampil_(cariPesanan_(p.no_transaksi), konteks_(), true);
+    ubahBanyakBaris_('Detail_Pesanan', ubah);                // satu tulis untuk semua detail berurutan
+    ubahBaris_('Pesanan', p._baris, f); ubahBaris_('Pembayaran', b._baris, { nominal: total });
+    bersihCachePesanan_(p.no_transaksi); catatLog_(sesi.username, 'TIMBANG', p.no_transaksi + ' total ' + total);
+    return patch_(p, b, items);
   });
 }
 
 /** Terima/verifikasi pembayaran → Lunas, stok dipotong permanen, status Diproses. */
 function bayar(d, sesi) {
   return withLock_(function () {
-    const k = konteks_(), p = ambilPesananStaf_(d.no_transaksi);
-    if (p.status_bayar === 'Lunas') return tampil_(p, k, true);
+    const k = konteks_(), p = ambilPesananStaf_(d.no_transaksi), b = k.bayar[p.no_transaksi];
+    if (p.status_bayar === 'Lunas') return patch_(p, b);
     if ([STATUS.BAYAR, STATUS.VERIF, STATUS.PROSES, STATUS.SIAP].indexOf(p.status_pesanan) < 0 || p.total_akhir === '') throw galat_('Pesanan harus ditimbang terlebih dahulu.');
-    const b = k.bayar[p.no_transaksi], metode = METODE.indexOf(d.metode) > -1 ? d.metode : b.metode;
+    const metode = METODE.indexOf(d.metode) > -1 ? d.metode : b.metode, det = k.detail[p.no_transaksi] || [];
     ubahBaris_('Pembayaran', b._baris, { status: 'Lunas', metode: metode, nominal: N(p.total_akhir), waktu: nowIso_(), diverifikasi_oleh: sesi.username });
     ubahBaris_('Pesanan', p._baris, { status_bayar: 'Lunas', status_pesanan: p.status_pesanan === STATUS.SIAP ? STATUS.SIAP : STATUS.PROSES, batas_reservasi: '' });
-    (k.detail[p.no_transaksi] || []).forEach(function (x) { catatMutasi_(x.id_produk, 'KELUAR', N(x.jumlah_buah), N(x.kg_aktual), p.no_transaksi, 'Penjualan', sesi.username); });
+    catatMutasiBanyak_(det.map(function (x) { return [x.id_produk, 'KELUAR', N(x.jumlah_buah), N(x.kg_aktual), p.no_transaksi, 'Penjualan', sesi.username]; })); // satu tulis
     statPelanggan_(p.id_pelanggan, 1, N(p.total_akhir));
-    catatLog_(sesi.username, 'BAYAR', p.no_transaksi + ' ' + metode);
-    return tampil_(cariPesanan_(p.no_transaksi), konteks_(), true);
+    bersihCachePesanan_(p.no_transaksi); catatLog_(sesi.username, 'BAYAR', p.no_transaksi + ' ' + metode);   // tersedia tidak berubah: reservasi → keluar
+    return patch_(p, b);
   });
 }
 
@@ -273,8 +297,8 @@ function setStatus(d, sesi) {
     if (!lunas && b.metode !== 'Tunai') throw galat_('Pembayaran non-tunai harus diverifikasi dahulu.');
     if (baru === STATUS.SELESAI && !lunas) throw galat_('Terima pembayaran sebelum menyelesaikan pesanan.');
     ubahBaris_('Pesanan', p._baris, { status_pesanan: baru });
-    catatLog_(sesi.username, 'STATUS', p.no_transaksi + ' → ' + baru);
-    return tampil_(cariPesanan_(p.no_transaksi), konteks_(), true);
+    bersihCachePesanan_(p.no_transaksi); catatLog_(sesi.username, 'STATUS', p.no_transaksi + ' → ' + baru);
+    return patch_(p, b);
   });
 }
 
@@ -285,19 +309,20 @@ function batal(d, sesi) {
     const lunas = p.status_bayar === 'Lunas';
     if (lunas && sesi.peran !== 'owner') throw galat_('Hanya Owner yang dapat membatalkan transaksi lunas.', 'AKSES');
     if (STATUS_AKHIR.indexOf(p.status_pesanan) > -1 && !(p.status_pesanan === STATUS.SELESAI && sesi.peran === 'owner')) throw galat_('Pesanan sudah ' + p.status_pesanan.toLowerCase() + '.');
+    const det = k.detail[p.no_transaksi] || [], b = k.bayar[p.no_transaksi];
     if (lunas) {
-      (k.detail[p.no_transaksi] || []).forEach(function (x) { catatMutasi_(x.id_produk, 'RETUR', N(x.jumlah_buah), N(x.kg_aktual), p.no_transaksi, 'Pembatalan: ' + alasan, sesi.username); });
+      catatMutasiBanyak_(det.map(function (x) { return [x.id_produk, 'RETUR', N(x.jumlah_buah), N(x.kg_aktual), p.no_transaksi, 'Pembatalan: ' + alasan, sesi.username]; }));
       statPelanggan_(p.id_pelanggan, -1, -N(p.total_akhir));
     }
-    const b = k.bayar[p.no_transaksi]; if (b) ubahBaris_('Pembayaran', b._baris, { status: 'Batal' });
+    if (b) ubahBaris_('Pembayaran', b._baris, { status: 'Batal' });
     ubahBaris_('Pesanan', p._baris, { status_pesanan: STATUS.BATAL, batas_reservasi: '', catatan: (p.catatan ? p.catatan + ' | ' : '') + 'Batal: ' + alasan });
-    hapusCacheStok_(); catatLog_(sesi.username, 'BATAL', p.no_transaksi + ' ' + alasan);
-    return tampil_(cariPesanan_(p.no_transaksi), konteks_(), true);
+    ubahCacheStok_(deltaStok_(det, 1)); bersihCachePesanan_(p.no_transaksi); catatLog_(sesi.username, 'BATAL', p.no_transaksi + ' ' + alasan);
+    return patch_(p, b);
   });
 }
 
 function getBukti(d) {
-  const k = konteks_(), b = k.bayar[String(d.no_transaksi || '').toUpperCase()];
+  const b = konteks_().bayar[String(d.no_transaksi || '').toUpperCase()];
   if (!b || !b.id_bukti) throw galat_('Bukti belum diunggah.');
   const blob = DriveApp.getFileById(b.id_bukti).getBlob();
   return { data_url: 'data:' + blob.getContentType() + ';base64,' + Utilities.base64Encode(blob.getBytes()) };
@@ -308,21 +333,30 @@ function getBukti(d) {
 function posCheckout(d, sesi) {
   const metode = String(d.metode || '');
   if (METODE.indexOf(metode) < 0) throw galat_('Metode pembayaran tidak valid.');
+  const idem = /^[A-Za-z0-9-]{20,64}$/.test(String(d.idem || '')) ? String(d.idem) : '';
   return withLock_(function () {
-    const k0 = konteks_(), produk = k0.produk, stok = hitungStok_();
+    const k = konteks_();
+    // Idempoten: kunci yang sama = kirim ulang (mis. respons hilang) → kembalikan transaksi yang sudah tercatat, BUKAN transaksi baru.
+    if (idem) {
+      const ada = bacaTabel_('Pesanan').filter(function (p) { return String(p.token_akses) === idem; })[0];
+      if (ada) { const v = tampil_(ada, k, true), tot = N(ada.total_akhir), dit = d.uang_diterima === undefined || d.uang_diterima === '' ? tot : N(d.uang_diterima); v.uang_diterima = dit; v.kembalian = dit - tot; return v; }
+    }
+    const produk = k.produk, stok = hitungStok_();
     const no = nomorBaru_(), det = bangunDetail_(no, d.items, produk, 'POS');
     cekStok_(det.rows, stok, produk);
     const manual = cekDiskonManual_(d.diskon_manual, sesi, det.subtotal, det.promo), total = Math.max(0, det.subtotal - det.promo - manual);
     const diterima = metode === 'Tunai' ? bulat_(angka_(d.uang_diterima === undefined || d.uang_diterima === '' ? total : d.uang_diterima, 'Uang diterima', 0, 1000000000)) : total;
     if (diterima < total) throw galat_('Uang diterima kurang dari total.');
-    const nama = teks_(d.pelanggan && d.pelanggan.nama || '', 'Nama pelanggan', 0, 60), idPel = nama && d.pelanggan && wa62_(d.pelanggan.no_wa) ? upsertPelanggan_(nama, d.pelanggan.no_wa) : '';
+    const nama = teks_(d.pelanggan && d.pelanggan.nama || '', 'Nama pelanggan', 0, 60);
+    bacaTabel_('Pembayaran');   // muat memo → respons disusun dari memori
+    const idPel = nama && d.pelanggan && wa62_(d.pelanggan.no_wa) ? upsertPelanggan_(nama, d.pelanggan.no_wa) : '';
     const now = nowIso_();
-    tambahBaris_('Pesanan', [{ no_transaksi: no, token_akses: uid_('T') + uid_(), waktu: now, id_pelanggan: idPel, sumber: 'KASIR', total_perkiraan: total, diskon: det.promo + manual, total_akhir: total,
+    tambahBaris_('Pesanan', [{ no_transaksi: no, token_akses: idem || (uid_('T') + uid_()), waktu: now, id_pelanggan: idPel, sumber: 'KASIR', total_perkiraan: total, diskon: det.promo + manual, total_akhir: total,
       status_pesanan: STATUS.SELESAI, status_bayar: 'Lunas', batas_reservasi: '', id_invoice: '', dibuat_oleh: sesi.username, catatan: teks_(d.catatan || '', 'Catatan', 0, 200), waktu_ambil: '', diskon_manual: manual }]);
     tambahBaris_('Detail_Pesanan', det.rows);
     tambahBaris_('Pembayaran', [{ id_bayar: uid_('B-'), no_transaksi: no, waktu: now, metode: metode, nominal: total, id_bukti: '', status: 'Lunas', diverifikasi_oleh: sesi.username }]);
-    det.rows.forEach(function (x) { catatMutasi_(x.id_produk, 'KELUAR', x.jumlah_buah, x.kg_aktual, no, 'Penjualan kasir', sesi.username); });
-    statPelanggan_(idPel, 1, total);
+    catatMutasiBanyak_(det.rows.map(function (x) { return [x.id_produk, 'KELUAR', x.jumlah_buah, x.kg_aktual, no, 'Penjualan kasir', sesi.username]; }));
+    ubahCacheStok_(deltaStok_(det.rows, -1)); statPelanggan_(idPel, 1, total);
     catatLog_(sesi.username, 'POS', no + ' total ' + total);
     const v = tampil_(cariPesanan_(no), konteks_(), true);
     v.uang_diterima = diterima; v.kembalian = diterima - total;
@@ -360,19 +394,33 @@ function invoicePelanggan(d) {
 }
 function invoiceStaf(d) { return buatInvoice_(ambilPesananStaf_(d.no_transaksi), konteks_()); }
 
+/* ---------- komposit login staf: SEMUA data awal dalam satu panggilan ---------- */
+
+/** Satu RTT mengisi semua tab (tabel dibaca sekali berkat memo). Setelah ini perpindahan menu tidak perlu jaringan. */
+function stafAwal(d, sesi) {
+  const o = { stok: stokRingkas({}, sesi), pesanan: listPesanan({ status: 'Semua' }, sesi) };
+  if (sesi.peran === 'owner') {
+    o.dash = dashboard(); o.produk = listProduk(); o.pelanggan = listPelanggan(); o.pengeluaran = listPengeluaran();
+    o.pengguna = listPengguna(); o.pengaturan = getPengaturan(); o.laporan = laporan({});
+  }
+  o.waktu = Date.now();
+  return o;
+}
+
 /* ---------- trigger berkala ---------- */
 
 /** PRD §5.5: batalkan reservasi yang lewat batas. Pesanan "Menunggu Timbang" dan "Menunggu Verifikasi" tidak dibatalkan otomatis. */
 function autoBatalkanKadaluarsa() {
   withLock_(function () {
-    const now = Date.now(), k = konteks_();
+    const now = Date.now(), k = konteks_(), delta = {};
     bacaTabel_('Pesanan').filter(function (p) {
       return p.status_bayar !== 'Lunas' && p.batas_reservasi && new Date(p.batas_reservasi).getTime() < now && [STATUS.BAYAR, STATUS.PROSES, STATUS.SIAP].indexOf(p.status_pesanan) > -1;
     }).forEach(function (p) {
       const b = k.bayar[p.no_transaksi]; if (b) ubahBaris_('Pembayaran', b._baris, { status: 'Batal' });
       ubahBaris_('Pesanan', p._baris, { status_pesanan: STATUS.BATAL, batas_reservasi: '', catatan: (p.catatan ? p.catatan + ' | ' : '') + 'Batal otomatis: reservasi kedaluwarsa' });
-      catatLog_('sistem', 'AUTO_BATAL', p.no_transaksi);
+      (k.detail[p.no_transaksi] || []).forEach(function (x) { delta[x.id_produk] = (delta[x.id_produk] || 0) + N(x.jumlah_buah); });
+      hapusCacheOrder_(p.no_transaksi); catatLog_('sistem', 'AUTO_BATAL', p.no_transaksi);
     });
-    hapusCacheStok_();
+    ubahCacheStok_(delta); hapusCacheAntrian_();
   });
 }

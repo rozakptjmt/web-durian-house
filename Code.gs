@@ -53,7 +53,7 @@ function api_() {
     getCatalog: a(getCatalog, PUB), ping: a(function () { return { app: APP_NAME, waktu: new Date().toISOString() }; }, PUB),
     createOrder: a(createOrder, PUB), getOrder: a(getOrder, PUB), getOrders: a(getOrders, PUB), uploadBukti: a(uploadBukti, PUB), invoicePelanggan: a(invoicePelanggan, PUB),
     login: a(login, PUB), logout: a(logout, STAF), gantiPin: a(gantiPin, STAF),
-    antrian: a(antrian, STAF), listPesanan: a(listPesanan, STAF), timbang: a(timbang, STAF), bayar: a(bayar, STAF), setStatus: a(setStatus, STAF), batal: a(batal, STAF),
+    stafAwal: a(stafAwal, STAF), antrian: a(antrian, STAF), listPesanan: a(listPesanan, STAF), timbang: a(timbang, STAF), bayar: a(bayar, STAF), setStatus: a(setStatus, STAF), batal: a(batal, STAF),
     getBukti: a(getBukti, STAF), invoiceStaf: a(invoiceStaf, STAF), posCheckout: a(posCheckout, STAF),
     cariPelanggan: a(cariPelanggan, STAF), simpanPelanggan: a(simpanPelanggan, STAF), listPelanggan: a(listPelanggan, OWN),
     stokRingkas: a(stokRingkas, STAF), catatRusak: a(catatRusak, STAF), stokMasuk: a(stokMasuk, OWN), koreksiStok: a(koreksiStok, OWN),
@@ -174,27 +174,54 @@ function bacaTabel_(nama) {
   _MEMO[nama] = out;
   return out;
 }
+/** Tulis menjaga memo tetap koheren (tanpa baca ulang) → respons disusun dari memori, bukan dari Sheets. */
 function tambahBaris_(nama, objs) {
   if (!objs.length) return;
-  const sh = db_().getSheetByName(nama), h = SKEMA[nama];
+  const sh = db_().getSheetByName(nama), h = SKEMA[nama], awal = sh.getLastRow() + 1;
   const rows = objs.map(function (o) { return h.map(function (k) { return o[k] !== undefined ? o[k] : ''; }); });
-  sh.getRange(sh.getLastRow() + 1, 1, rows.length, h.length).setValues(rows);
-  delete _MEMO[nama];
+  sh.getRange(awal, 1, rows.length, h.length).setValues(rows);
+  if (_MEMO[nama]) objs.forEach(function (o, i) { const m = { _baris: awal + i }; h.forEach(function (k) { m[k] = o[k] !== undefined ? norm_(o[k]) : ''; }); _MEMO[nama].push(m); });
 }
+/** Satu panggilan tulis (tanpa getValues) bila baris ada di memo; selain itu jalur lambat. */
 function ubahBaris_(nama, baris, fields) {
-  const sh = db_().getSheetByName(nama), h = SKEMA[nama];
+  const sh = db_().getSheetByName(nama), h = SKEMA[nama], memo = _MEMO[nama];
+  const o = memo ? memo.filter(function (x) { return x._baris === baris; })[0] : null;
+  if (o) { Object.assign(o, fields); sh.getRange(baris, 1, 1, h.length).setValues([h.map(function (k) { return o[k] !== undefined ? o[k] : ''; })]); return; }
   const rng = sh.getRange(baris, 1, 1, h.length), row = rng.getValues()[0];
   h.forEach(function (k, i) { if (fields[k] !== undefined) row[i] = fields[k]; });
   rng.setValues([row]);
   delete _MEMO[nama];
+}
+/** Banyak baris sekaligus: baris berurutan digabung menjadi satu setValues (mis. semua detail satu pesanan). */
+function ubahBanyakBaris_(nama, daftar) {
+  const sh = db_().getSheetByName(nama), h = SKEMA[nama];
+  daftar.forEach(function (x) { Object.assign(x.o, x.f); });
+  const urut = daftar.map(function (x) { return x.o; }).sort(function (a, b) { return a._baris - b._baris; });
+  let i = 0;
+  while (i < urut.length) {
+    let j = i; while (j + 1 < urut.length && urut[j + 1]._baris === urut[j]._baris + 1) j++;
+    const blok = urut.slice(i, j + 1);
+    sh.getRange(blok[0]._baris, 1, blok.length, h.length).setValues(blok.map(function (o) { return h.map(function (k) { return o[k] !== undefined ? o[k] : ''; }); }));
+    i = j + 1;
+  }
 }
 function hapusBaris_(nama, baris) { db_().getSheetByName(nama).deleteRow(baris); delete _MEMO[nama]; }
 
 function catatLog_(pengguna, aksi, ref) {
   try { tambahBaris_('Log', [{ waktu: nowIso_(), pengguna: pengguna, aksi: aksi, referensi: String(ref || '').slice(0, 200) }]); } catch (e) { /* log tidak boleh menggagalkan transaksi */ }
 }
-function hapusCacheKatalog_() { CacheService.getScriptCache().remove('dh_katalog'); }
+function hapusCacheKatalog_() { const c = CacheService.getScriptCache(); c.remove('dh_katalog'); c.remove('dh_prod'); c.remove('dh_peng'); }
 function hapusCacheStok_() { CacheService.getScriptCache().remove('dh_stok'); }
+/** Perbarui cache stok secara inkremental (tanpa membaca Sheets). delta: {id_produk: ±buah} pada "tersedia". */
+function ubahCacheStok_(delta) {
+  const c = CacheService.getScriptCache(), s = c.get('dh_stok'); if (!s) return;
+  try {
+    const o = JSON.parse(s); Object.keys(delta).forEach(function (id) { o.m[id] = (o.m[id] || 0) + delta[id]; });
+    c.put('dh_stok', JSON.stringify(o), Math.max(5, 60 - Math.round((Date.now() - o.t) / 1000)));
+  } catch (e) { c.remove('dh_stok'); }
+}
+function hapusCacheAntrian_() { CacheService.getScriptCache().remove('dh_antrian'); }
+function hapusCacheOrder_(no) { CacheService.getScriptCache().remove('ord_' + no); }
 
 /* ============================== AUTO-SETUP ============================== */
 

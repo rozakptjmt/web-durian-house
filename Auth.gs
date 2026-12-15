@@ -18,20 +18,27 @@ function login(d) {
   cache.remove(kunci);
   const token = Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, '');
   cache.put('sesi_' + token, JSON.stringify({ username: user.username, peran: user.peran }), TTL_SESI);
+  cache.put('usr_' + user.username, JSON.stringify({ aktif: true, peran: user.peran }), 300);   // pemanasan: request staf pertama tanpa baca Sheets
   catatLog_(user.username, 'LOGIN', '');
   return { token: token, username: user.username, peran: user.peran };
 }
 
 function logout(d, sesi) { CacheService.getScriptCache().remove('sesi_' + (d.token || '')); return { ok: true }; }
 
-/** Dipanggil router sebelum setiap fungsi staf: token valid + pengguna masih aktif. */
+/** Dipanggil router sebelum setiap fungsi staf: token valid + pengguna masih aktif (status di-cache 5 menit → 0 baca Sheets). */
 function cekSesi_(token) {
-  const mentah = token ? CacheService.getScriptCache().get('sesi_' + token) : null;
+  const cache = CacheService.getScriptCache(), mentah = token ? cache.get('sesi_' + token) : null;
   if (!mentah) throw galat_('Sesi berakhir. Silakan masuk lagi.', 'SESI');
   const s = JSON.parse(mentah);
-  const user = bacaTabel_('Pengguna').filter(function (x) { return x.username === s.username; })[0];
-  if (!user || !jadi_(user.aktif)) throw galat_('Akun tidak aktif.', 'SESI');
-  return { username: user.username, peran: user.peran, token: token };
+  let u = cache.get('usr_' + s.username);
+  if (u) u = JSON.parse(u);
+  else {
+    const user = bacaTabel_('Pengguna').filter(function (x) { return x.username === s.username; })[0];
+    u = { aktif: !!user && jadi_(user.aktif), peran: user ? user.peran : '' };
+    cache.put('usr_' + s.username, JSON.stringify(u), 300);
+  }
+  if (!u.aktif) throw galat_('Akun tidak aktif.', 'SESI');
+  return { username: s.username, peran: u.peran, token: token };
 }
 
 function gantiPin(d, sesi) {
@@ -62,6 +69,7 @@ function simpanPengguna(d, sesi) {
     const f = { username: username, peran: peran, aktif: aktif };
     if (pin) { f.salt = Utilities.getUuid(); f.pin_hash = hashPin_(pin, f.salt); }
     if (ada) ubahBaris_('Pengguna', ada._baris, f); else tambahBaris_('Pengguna', [f]);
+    CacheService.getScriptCache().remove('usr_' + username); // perubahan peran/status berlaku seketika
     catatLog_(sesi.username, ada ? 'UBAH_PENGGUNA' : 'TAMBAH_PENGGUNA', username);
     return listPengguna();
   });

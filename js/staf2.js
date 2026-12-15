@@ -28,9 +28,11 @@ function waPesan(o) {
 PANEL.pesanan = function () {
   const d = ST.d.pesanan; if (!d) return skel();
   const f = ST.fStatus || 'Aktif', a = d.antrian || { total: 0 };
-  let list = d.pesanan;
+  let list = d.pesanan; const qq = (ST.qPesanan || '').trim().toLowerCase();   // filter & pencarian dilakukan di perangkat (0 ms, tanpa jaringan)
   if (f === 'Perlu') list = list.filter(o => ['Menunggu Timbang', 'Menunggu Verifikasi'].indexOf(o.status_pesanan) > -1);
   else if (f === 'Aktif') list = list.filter(o => ['Selesai', 'Dibatalkan'].indexOf(o.status_pesanan) < 0);
+  else if (f !== 'Semua') list = list.filter(o => o.status_pesanan === f);
+  if (qq) list = list.filter(o => (o.no_transaksi + ' ' + (o.nama || '') + ' ' + (o.no_wa || '')).toLowerCase().indexOf(qq) > -1);
   const chips = [['Aktif', 'Aktif'], ['Perlu', 'Perlu tindakan (' + a.total + ')']].concat(SEMUA_STATUS.map(s => [s, s]), [['Semua', 'Semua']]);
   return '<div class="row between"><h2 class="h-md">Pesanan</h2><button class="icon-btn solid" data-act="sRefresh" data-t="pesanan" aria-label="Muat ulang">' + ic('refresh') + '</button></div>' + cariBox('pesq', ST.qPesanan, 'Cari no. transaksi / nama / WA') +
     '<div class="atabs">' + chips.map(c => '<button class="atab' + (f === c[0] ? ' on' : '') + '" data-act="pFilter" data-s="' + esc(c[0]) + '">' + esc(c[1]) + '</button>').join('') + '</div>' +
@@ -40,11 +42,12 @@ function aksi(o) {
   const t = (act, lb, c, ik) => '<button class="btn ' + (c || 'btn-ghost') + ' btn-sm" data-act="' + act + '" data-no="' + esc(o.no_transaksi) + '">' + (ik ? ic(ik, 'sm') : '') + lb + '</button>';
   const st = (s, lb, c) => '<button class="btn ' + (c || 'btn-ghost') + ' btn-sm" data-act="pStatus" data-no="' + esc(o.no_transaksi) + '" data-s="' + s + '">' + lb + '</button>';
   const tunai = o.metode === 'Tunai', lunas = o.status_bayar === 'Lunas', s = o.status_pesanan; let a = '';
-  if (s === 'Menunggu Timbang') a = t('pTimbang', 'Timbang', 'btn-gold', 'scale') + t('pBatal', 'Batalkan');
-  else if (s === 'Menunggu Pembayaran') a = t('pBayar', tunai ? 'Terima Tunai' : 'Tandai Lunas', 'btn-gold') + (tunai ? st('Diproses', 'Proses') : '') + t('pTimbang', 'Timbang ulang') + t('pBatal', 'Batalkan');
-  else if (s === 'Menunggu Verifikasi') a = t('pBukti', 'Lihat Bukti', '', 'search') + t('pBayar', 'Verifikasi & Lunas', 'btn-gold') + t('pTimbang', 'Timbang ulang') + t('pBatal', 'Batalkan');
-  else if (s === 'Diproses') a = st('Siap Diambil', 'Siap Diambil', 'btn-gold') + (!lunas ? t('pBayar', 'Terima Tunai') : '') + t('pBatal', 'Batalkan');
-  else if (s === 'Siap Diambil') a = (lunas ? st('Selesai', 'Selesai', 'btn-gold') : t('pBayar', 'Terima Tunai', 'btn-gold')) + t('pBatal', 'Batalkan');
+  const B = (ST.peran === 'owner' || !lunas) ? t('pBatal', 'Batalkan') : '';   // kasir tak dapat membatalkan transaksi lunas
+  if (s === 'Menunggu Timbang') a = t('pTimbang', 'Timbang', 'btn-gold', 'scale') + B;
+  else if (s === 'Menunggu Pembayaran') a = t('pBayar', tunai ? 'Terima Tunai' : 'Tandai Lunas', 'btn-gold') + (tunai ? st('Diproses', 'Proses') : '') + t('pTimbang', 'Timbang ulang') + B;
+  else if (s === 'Menunggu Verifikasi') a = t('pBukti', 'Lihat Bukti', '', 'search') + t('pBayar', 'Verifikasi & Lunas', 'btn-gold') + t('pTimbang', 'Timbang ulang') + B;
+  else if (s === 'Diproses') a = st('Siap Diambil', 'Siap Diambil', 'btn-gold') + (!lunas ? t('pBayar', 'Terima Tunai') : '') + B;
+  else if (s === 'Siap Diambil') a = (lunas ? st('Selesai', 'Selesai', 'btn-gold') : t('pBayar', 'Terima Tunai', 'btn-gold')) + B;
   else if (s === 'Selesai' && ST.peran === 'owner') a = t('pBatal', 'Batalkan (Owner)');
   if (o.total_akhir != null) a += '<button class="btn btn-ghost btn-sm" data-act="pStruk" data-no="' + esc(o.no_transaksi) + '">' + ic('printer', 'sm') + 'Struk</button><button class="btn btn-ghost btn-sm" data-act="pdfStaf" data-no="' + esc(o.no_transaksi) + '">' + ic('file', 'sm') + 'PDF</button>';
   if (o.no_wa && s !== 'Dibatalkan') a += '<a class="btn btn-ghost btn-sm" target="_blank" rel="noopener" href="' + esc(DH.waLink(o.no_wa, waPesan(o))) + '">' + ic('phone', 'sm') + 'Kirim WA</a>';
@@ -57,16 +60,28 @@ function kartuPesanan(o) {
     '<div class="row between"><span class="muted small">' + (o.total_akhir != null ? 'Total akhir' : 'Perkiraan') + '</span><b class="gold num">' + rp(o.total_akhir != null ? o.total_akhir : o.total_perkiraan) + '</b></div>' + aksi(o) + '</article>';
 }
 const cariO = no => (ST.d.pesanan ? ST.d.pesanan.pesanan : []).find(o => o.no_transaksi === no);
-function gantiO(v) { const l = ST.d.pesanan.pesanan, i = l.findIndex(o => o.no_transaksi === v.no_transaksi); if (i > -1) l[i] = v; LOAD.stok(); api('antrian', {}, a => { ST.d.antrian = a; ST.d.pesanan.antrian = a; segar(); }, DH.noop); segar(); }
-ACT.pFilter = d => { ST.fStatus = d.s; LOAD.pesanan(); segar(); };
-DH.SBIND.pesq = v => { ST.qPesanan = v; clearTimeout(DH._pt); DH._pt = setTimeout(() => LOAD.pesanan(), 350); };
+/* ---- pola optimistis: ubah tampilan SEKETIKA → kirim ke server di latar belakang → samakan dengan angka server / pulihkan bila gagal ---- */
+const snap = o => JSON.parse(JSON.stringify(o));
+const pulih = (o, s0) => { Object.keys(o).forEach(k => { delete o[k]; }); Object.assign(o, s0); };
+function terapkanPatch(o, p) { Object.keys(p).forEach(k => { if (k !== 'items') o[k] = p[k]; }); if (p.items) p.items.forEach(it => { const x = o.items.find(i => i.id_detail === it.id_detail); if (x) { x.kg_aktual = it.kg_aktual; x.subtotal = it.subtotal; } }); }
+function selesaiAksi(o, p, ubahStok) { terapkanPatch(o, p); DH.antrianLokal(); segar(); DH.kotor('dash', 'laporan', 'pelanggan'); if (ubahStok) { ST.t.stok = 0; LOAD.stok(); } }
+function gagalAksi(o, s0, e) { pulih(o, s0); DH.antrianLokal(); segar(); toast(e.message, 'bad'); }
+ACT.pFilter = d => { ST.fStatus = d.s; segar(); };
+DH.SBIND.pesq = v => { ST.qPesanan = v; clearTimeout(DH._pt); DH._pt = setTimeout(segar, 150); };
 ACT.pStruk = d => { const o = cariO(d.no); if (o) DH.bukaStruk(o, 'Struk ' + o.no_transaksi); };
 ACT.pBukti = d => { openModal(mHead('Bukti Pembayaran') + '<div id="bx" class="empty"><span class="spin"></span></div>', 'Bukti'); api('getBukti', { no_transaksi: d.no }, r => { const b = $('#bx'); if (b) b.outerHTML = '<img src="' + r.data_url + '" alt="Bukti pembayaran" style="width:100%;border-radius:12px">'; }, e => { closeModal(); toast(e.message, 'bad'); }); };
-ACT.pStatus = d => api('setStatus', { no_transaksi: d.no, status: d.s }, v => { gantiO(v); toast('Status: ' + d.s, 'ok'); });
+ACT.pStatus = d => {
+  const o = cariO(d.no); if (!o) return; const s0 = snap(o);
+  o.status_pesanan = d.s; DH.antrianLokal(); segar(); toast('Status: ' + d.s, 'ok');          // langsung tampil
+  api('setStatus', { no_transaksi: d.no, status: d.s }, p => selesaiAksi(o, p), e => gagalAksi(o, s0, e));
+};
 ACT.pBatal = d => {
   const o = cariO(d.no); if (!o) return;
   bukaForm({ judul: 'Batalkan ' + o.no_transaksi, tombol: 'Batalkan Pesanan', fields: [{ k: 'alasan', label: 'Alasan pembatalan', req: 1, maxlength: 200, hint: o.status_bayar === 'Lunas' ? 'Transaksi lunas: stok akan dikembalikan.' : 'Stok reservasi akan dibebaskan.' }],
-    simpan: (v, ok, gagal) => api('batal', { no_transaksi: d.no, alasan: v.alasan }, r => { ok(); gantiO(r); toast('Pesanan dibatalkan', 'ok'); }, e => gagal(e.message)) });
+    simpan: (v, ok) => {
+      const s0 = snap(o); o.status_pesanan = 'Dibatalkan'; o.batas_reservasi = ''; ok(); DH.antrianLokal(); segar(); toast('Pesanan dibatalkan', 'ok');
+      api('batal', { no_transaksi: d.no, alasan: v.alasan }, p => selesaiAksi(o, p, true), e => gagalAksi(o, s0, e));
+    } });
 };
 ACT.pTimbang = d => {
   const o = cariO(d.no); if (!o) return;
@@ -81,9 +96,20 @@ DH.hitungTimbang = () => {
   $('#wSum').innerHTML = '<div class="r"><span class="muted">Subtotal</span><span class="num">' + rp(sub) + '</span></div>' + (promo ? '<div class="r disc"><span>Promo</span><span class="num">-' + rp(promo) + '</span></div>' : '') + (man ? '<div class="r disc"><span>Diskon</span><span class="num">-' + rp(man) + '</span></div>' : '') + '<div class="r tot"><span>Total Akhir</span><span class="gold num">' + rp(tot) + '</span></div>';
 };
 FORMS.timbang = f => {
-  const kg = {}; $$('[data-w]', f).forEach(e => { kg[e.dataset.w] = Number(e.value); });
-  const b = $('#tBtn'); b.disabled = true; b.innerHTML = '<span class="spin"></span> Menyimpan…';
-  api('timbang', { no_transaksi: f.dataset.no, kg: kg, diskon_manual: Number($('#tDisk').value) || 0 }, v => { closeModal(); gantiO(v); toast('Timbangan tersimpan • total ' + rp(v.total_akhir), 'ok'); }, e => { b.disabled = false; b.textContent = 'Simpan Timbangan'; $('#tErr').innerHTML = '<p class="err-msg">' + ic('alert', 'sm') + esc(e.message) + '</p>'; });
+  const o = cariO(f.dataset.no), kg = {}, err = m => { $('#tErr').innerHTML = '<p class="err-msg">' + ic('alert', 'sm') + esc(m) + '</p>'; };
+  $$('[data-w]', f).forEach(e => { kg[e.dataset.w] = Number(e.value); });
+  let sub = 0, promo = 0;
+  for (const i of o.items) { const k = kg[i.id_detail]; if (!(k >= 0.1 && k <= 100)) return err('Berat timbangan harus 0,1–100 kg.'); const s1 = Math.round(i.harga_kg * k); sub += s1; promo += Math.round(s1 * i.promo_persen / 100); }
+  const man = Math.max(0, Math.round(Number($('#tDisk').value) || 0));
+  if (man > sub - promo) return err('Diskon melebihi total belanja.');
+  const bd = ST.d.stok ? ST.d.stok.batas_diskon : 0;
+  if (ST.peran !== 'owner' && man > Math.floor(sub * bd / 100)) return err('Diskon melebihi batas kasir (' + bd + '% dari subtotal). Minta Owner.');
+  const s0 = snap(o), total = Math.max(0, sub - promo - man);
+  o.items.forEach(i => { i.kg_aktual = kg[i.id_detail]; i.subtotal = Math.round(i.harga_kg * kg[i.id_detail]); });
+  Object.assign(o, { total_akhir: total, diskon: promo + man, diskon_manual: man });
+  if (o.status_pesanan === 'Menunggu Timbang') { o.status_pesanan = 'Menunggu Pembayaran'; if (o.metode !== 'Tunai') o.batas_reservasi = new Date(Date.now() + (Number(DH.set('RESERVASI_JAM')) || 2) * 3600000).toISOString(); }
+  closeModal(); DH.antrianLokal(); segar(); toast('Timbangan tersimpan • total ' + rp(total), 'ok');    // modal tertutup & tampilan terbarui seketika
+  api('timbang', { no_transaksi: o.no_transaksi, kg: kg, diskon_manual: man }, p => selesaiAksi(o, p), e => gagalAksi(o, s0, e));
 };
 ACT.pBayar = d => {
   const o = cariO(d.no); if (!o || o.total_akhir == null) { toast('Timbang pesanan terlebih dahulu.', 'bad'); return; }
@@ -94,10 +120,13 @@ ACT.pBayar = d => {
 };
 DH.hitungBayar = () => { const f = $('form[data-form="bayar"]'); if (!f) return; const o = cariO(f.dataset.no), tun = $('#bMet').value === 'Tunai'; $('#bTunai').style.display = tun ? '' : 'none'; const t = $('#bTerima').value; $('#bKem').textContent = rp(Math.max(0, (t === '' ? o.total_akhir : Number(t)) - o.total_akhir)); };
 FORMS.bayar = f => {
-  const o = cariO(f.dataset.no), tun = $('#bMet').value === 'Tunai', t = $('#bTerima').value, terima = tun ? (t === '' ? o.total_akhir : Number(t)) : o.total_akhir;
+  const o = cariO(f.dataset.no), metode = $('#bMet').value, tun = metode === 'Tunai', t = $('#bTerima').value, terima = tun ? (t === '' ? o.total_akhir : Number(t)) : o.total_akhir;
   if (tun && terima < o.total_akhir) { $('#bErr').innerHTML = '<p class="err-msg">' + ic('alert', 'sm') + 'Uang diterima kurang dari total.</p>'; return; }
-  const b = $('#bBtn'); b.disabled = true; b.innerHTML = '<span class="spin"></span> Memproses…';
-  api('bayar', { no_transaksi: f.dataset.no, metode: $('#bMet').value }, v => { closeModal(); gantiO(v); toast('Pembayaran dicatat', 'ok'); if (tun) { v.uang_diterima = terima; v.kembalian = terima - o.total_akhir; } DH.bukaStruk(v, 'Pembayaran Berhasil'); }, e => { b.disabled = false; b.textContent = 'Konfirmasi Lunas'; $('#bErr').innerHTML = '<p class="err-msg">' + ic('alert', 'sm') + esc(e.message) + '</p>'; });
+  const s0 = snap(o);
+  o.status_bayar = 'Lunas'; o.metode = metode; o.batas_reservasi = ''; if (o.status_pesanan !== 'Siap Diambil') o.status_pesanan = 'Diproses';
+  const buatStruk = () => { const v = snap(o); v.dibuat_oleh = ST.user; if (tun) { v.uang_diterima = terima; v.kembalian = terima - o.total_akhir; } return v; };
+  const v1 = buatStruk(); closeModal(); DH.antrianLokal(); segar(); DH.bukaStruk(v1, 'Pembayaran Berhasil', { tunggu: true });   // struk muncul seketika
+  api('bayar', { no_transaksi: o.no_transaksi, metode: metode }, p => { selesaiAksi(o, p); DH.strukSiap(v1, buatStruk()); toast('Pembayaran dicatat', 'ok'); }, e => { closeModal(); gagalAksi(o, s0, e); });
 };
 
 /* =============== PRODUK (owner) =============== */
@@ -118,7 +147,14 @@ ACT.prEdit = d => {
     { k: 'deskripsi', label: 'Deskripsi', type: 'textarea' }, { k: 'harga_jual_kg', label: 'Harga jual per kg (Rp)', type: 'number', req: 1, min: 1 }, { k: 'harga_modal_kg', label: 'Harga modal per kg (Rp)', type: 'number', req: 1, min: 0 },
     { k: 'promo_persen', label: 'Promo (%)', type: 'number', min: 0, max: 100, hint: '0 = tanpa promo' }, { k: 'promo_mulai', label: 'Promo mulai', type: 'date' }, { k: 'promo_selesai', label: 'Promo selesai', type: 'date' },
     { k: 'id_foto', label: 'Foto produk', type: 'foto' }, { k: 'unggulan', label: 'Unggulan (tampil di Populer)', type: 'switch' }, { k: 'aktif', label: 'Aktif di katalog', type: 'switch' }],
-    simpan: (v, ok, gagal) => { if (d.id) v.id_produk = d.id; api('simpanProduk', v, l => { ST.d.produk = l; ok(); segar(); toast('Produk tersimpan', 'ok'); DH.muatKatalog(); LOAD.stok(); }, e => gagal(e.message)); } });
+    simpan: (v, ok, gagal) => {
+      if (d.id) {   // ubah produk: tampil seketika, server menyusul
+        const row = ST.d.produk.find(x => x.id_produk === d.id), s0 = snap(row);
+        Object.assign(row, { jenis: v.jenis, ukuran: v.ukuran, deskripsi: v.deskripsi, harga_jual_kg: Number(v.harga_jual_kg) || 0, harga_modal_kg: Number(v.harga_modal_kg) || 0, promo_persen: Number(v.promo_persen) || 0, promo_mulai: v.promo_mulai, promo_selesai: v.promo_selesai, id_foto: v.id_foto, unggulan: v.unggulan, aktif: v.aktif });
+        ok(); segar(); toast('Produk tersimpan', 'ok'); v.id_produk = d.id;
+        api('simpanProduk', v, l => { ST.d.produk = l; ST.t.produk = Date.now(); ST.t.stok = 0; segar(); DH.muatKatalog(); }, e => { pulih(row, s0); segar(); toast(e.message, 'bad'); });
+      } else api('simpanProduk', v, l => { ST.d.produk = l; ST.t.produk = Date.now(); ok(); segar(); toast('Produk tersimpan', 'ok'); DH.muatKatalog(); ST.t.stok = 0; LOAD.stok(); }, e => gagal(e.message));
+    } });
 };
 ACT.prAktif = d => { const p = ST.d.produk.find(x => x.id_produk === d.id), lama = p.aktif, baru = !(p.aktif === true || p.aktif === 'TRUE' || p.aktif === 'true'); p.aktif = baru; segar(); api('aktifProduk', { id_produk: d.id, aktif: baru }, () => DH.muatKatalog(), e => { p.aktif = lama; segar(); toast(e.message, 'bad'); }); };
 
@@ -131,7 +167,19 @@ PANEL.stok = function () {
     '<section class="solid card col"><h3 class="h-sm">Riwayat Mutasi</h3>' + cariBox('stq', ST.qStok, 'Cari riwayat') + tabel([{ h: 'Waktu', f: m => DH.fmtTgl(m.waktu, true) }, { h: 'Produk', k: 'produk' }, { h: 'Mutasi', k: 'jenis_mutasi' }, { h: 'Buah', r: 1, k: 'jumlah_buah' }, { h: 'Kg', r: 1, k: 'kg' }, { h: 'Ref', k: 'referensi' }, { h: 'Keterangan', k: 'keterangan' }, { h: 'Oleh', k: 'oleh' }], cari(s.riwayat, ST.qStok)) + '</section>';
 };
 DH.SBIND.stq = v => { ST.qStok = v; segar(); };
-const formStok = (judul, fields, aksi, extra) => d => { const p = ST.d.stok.produk.find(x => x.id_produk === d.id); bukaForm({ judul: judul + ' — ' + p.jenis + ' ' + p.ukuran, fields: fields, simpan: (v, ok, gagal) => api(aksi, Object.assign({ id_produk: d.id }, extra || {}, v), r => { ST.d.stok = r; ok(); segar(); toast('Stok tersimpan', 'ok'); DH.muatKatalog(); }, e => gagal(e.message)) }); };
+const formStok = (judul, fields, aksi, extra) => d => {
+  const p = ST.d.stok.produk.find(x => x.id_produk === d.id);
+  bukaForm({ judul: judul + ' — ' + p.jenis + ' ' + p.ukuran, fields: fields, simpan: (v, ok, gagal) => {
+    const b = Math.floor(Number(v.jumlah_buah) || 0), jenis = aksi === 'catatRusak' ? 'RUSAK' : aksi === 'stokMasuk' ? 'MASUK' : (v.arah === 'tambah' ? 'KOREKSI_TAMBAH' : 'KOREKSI_KURANG'), tambah = jenis === 'MASUK' || jenis === 'KOREKSI_TAMBAH';
+    if (b < 1) return gagal('Jumlah buah minimal 1.');
+    if (!tambah && b > p.buah) return gagal('Jumlah melebihi stok fisik (' + p.buah + ' buah).');
+    const kg = v.kg ? Number(v.kg) : Math.round(DH.estKg(p.ukuran) * b * 100) / 100, tanda = tambah ? 1 : -1, s0 = snap(ST.d.stok);
+    p.buah += tanda * b; p.kg = Math.round((p.kg + tanda * kg) * 100) / 100; p.tersedia += tanda * b;
+    ST.d.stok.riwayat.unshift({ waktu: new Date().toISOString(), produk: p.jenis + ' ' + p.ukuran, jenis_mutasi: jenis, jumlah_buah: b, kg: kg, referensi: '', keterangan: v.keterangan || v.alasan || '', oleh: ST.user });
+    ok(); segar(); toast('Stok tersimpan', 'ok');                                    // tabel stok langsung berubah
+    api(aksi, Object.assign({ id_produk: d.id }, extra || {}, v), r => { ST.d.stok = r; ST.t.stok = Date.now(); DH.kotor('dash', 'laporan', 'produk'); segar(); DH.muatKatalog(); }, e => { ST.d.stok = s0; segar(); toast(e.message, 'bad'); });
+  } });
+};
 const fBuah = { k: 'jumlah_buah', label: 'Jumlah buah', type: 'number', req: 1, min: 1, step: 1 }, fKg = { k: 'kg', label: 'Berat total (kg, opsional)', type: 'number', min: 0, hint: 'Kosong = diperkirakan dari ukuran' };
 ACT.stRusak = formStok('Catat Rusak', [fBuah, fKg, { k: 'keterangan', label: 'Keterangan (wajib)', req: 1, maxlength: 200 }], 'catatRusak');
 ACT.stMasuk = formStok('Stok Masuk', [fBuah, fKg, { k: 'keterangan', label: 'Keterangan', maxlength: 200 }], 'stokMasuk');
@@ -157,8 +205,20 @@ PANEL.pengeluaran = function () {
     '<p class="tiny muted">Pembelian durian tidak dicatat di sini agar modal tidak terhitung dua kali (sudah masuk harga modal per kg).</p><button class="btn btn-gold" type="submit" id="xBtn">Simpan Pengeluaran</button></form>' +
     '<section class="solid card">' + tabel([{ h: 'Tanggal', k: 'tanggal' }, { h: 'Kategori', k: 'kategori' }, { h: 'Nominal', r: 1, f: x => rp(x.nominal) }, { h: 'Keterangan', k: 'keterangan' }, { h: 'Oleh', k: 'oleh' }, { h: '', f: x => '<button class="icon-btn" data-act="xHapus" data-id="' + esc(x.id) + '" aria-label="Hapus pengeluaran">' + ic('trash', 'sm') + '</button>' }], l) + '</section>';
 };
-FORMS.pengeluaran = f => { const b = $('#xBtn'); b.disabled = true; api('simpanPengeluaran', { tanggal: $('#xTgl').value, kategori: $('#xKat').value, nominal: $('#xNom').value, keterangan: $('#xKet').value }, l => { ST.d.pengeluaran = l; segar(); toast('Pengeluaran tersimpan', 'ok'); }, e => { b.disabled = false; toast(e.message, 'bad'); }); };
-ACT.xHapus = d => tanya('Hapus pengeluaran ini?', 'Hapus', () => api('hapusPengeluaran', { id: d.id }, l => { ST.d.pengeluaran = l; segar(); toast('Dihapus', 'ok'); }));
+FORMS.pengeluaran = f => {
+  const row = { id: 'tmp-' + Date.now(), tanggal: $('#xTgl').value, kategori: $('#xKat').value.trim(), nominal: Math.round(Number($('#xNom').value) || 0), keterangan: $('#xKet').value.trim(), oleh: ST.user };
+  if (!row.kategori || row.nominal < 1) { toast('Isi kategori dan nominal.', 'bad'); return; }
+  ST.d.pengeluaran.unshift(row); segar(); toast('Pengeluaran tersimpan', 'ok');           // baris langsung muncul, form bersih
+  api('simpanPengeluaran', { tanggal: row.tanggal, kategori: row.kategori, nominal: row.nominal, keterangan: row.keterangan }, l => { ST.d.pengeluaran = l; DH.kotor('dash', 'laporan'); segar(); },
+    e => { const i = ST.d.pengeluaran.indexOf(row); if (i > -1) ST.d.pengeluaran.splice(i, 1); segar(); toast(e.message, 'bad'); });
+};
+ACT.xHapus = d => {
+  if (String(d.id).indexOf('tmp-') === 0) { toast('Sedang menyimpan, coba sesaat lagi.'); return; }
+  tanya('Hapus pengeluaran ini?', 'Hapus', () => {
+    const l = ST.d.pengeluaran, i = l.findIndex(x => x.id === d.id), r = l[i]; if (i < 0) return; l.splice(i, 1); segar();
+    api('hapusPengeluaran', { id: d.id }, nl => { ST.d.pengeluaran = nl; DH.kotor('dash', 'laporan'); segar(); }, e => { ST.d.pengeluaran.splice(i, 0, r); segar(); toast(e.message, 'bad'); });
+  });
+};
 
 /* =============== LAPORAN (owner) =============== */
 /** Tanggal acuan = tanggal server (zona waktu skrip), bukan tanggal perangkat, agar tidak meleset di sekitar tengah malam. */

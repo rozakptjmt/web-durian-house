@@ -271,3 +271,18 @@ img.qris { width: 100%; max-width: 280px; margin: 0 auto; border-radius: var(--r
   body.printing > *:not(#printArea) { display: none !important; }
   body.printing #printArea { display: block; } body.printing { background: #fff !important; }
 }
+
+/* =====================================================================
+   Kecepatan antarmuka (gas-instant-ux)
+   ===================================================================== */
+html, button, a, [role="button"], input, select, textarea, label { touch-action: manipulation; }  /* hilangkan jeda ketuk ±300 ms di HP */
+.page.active { animation: fadein .1s linear; }                      /* transisi halaman: hanya opacity 100 ms (tanpa geser) */
+@keyframes fadein { from { opacity: .4; } to { opacity: 1; } }
+.sheet { animation-duration: .14s; }
+.overlay { animation-duration: .12s; }
+.toast { animation-duration: .12s; }
+.pcard, .tile, .opt, .btn, .snav, .atab, .nav-item { transition-duration: .1s; }
+.tbl-wrap { content-visibility: auto; contain-intrinsic-size: auto 360px; }   /* tabel panjang: render saat terlihat */
+.pop-row .pcard, .agrid > * { contain: layout style; }
+.thumb img { background: transparent; }
+@media (prefers-reduced-motion: reduce) { .page.active { animation: none; } }

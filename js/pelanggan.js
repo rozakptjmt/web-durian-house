@@ -6,7 +6,7 @@ S.cat = 'Semua'; S.q = ''; S.fUk = ''; S.fHarga = 0;
 S.cart = LS.get('cart', []); S.fav = LS.get('fav', []); S.orders = LS.get('orders', []);
 S.form = Object.assign({ nama: '', no_wa: '', slot: '', catatan: '', metode: 'Tunai' }, LS.get('form', {}));
 S.errs = {}; S.d = { jenis: '', id: '', kupas: false, jumlah: 1 }; S.openOrder = ''; S.syncOrders = 0;
-const saveCart = () => LS.set('cart', S.cart), saveFav = () => LS.set('fav', S.fav), saveOrders = () => LS.set('orders', S.orders.slice(0, 40)), saveForm = () => LS.set('form', { nama: S.form.nama, no_wa: S.form.no_wa, metode: S.form.metode });
+const saveCart = () => { LS.set('cart', S.cart); DH.bump(); }, saveFav = () => { LS.set('fav', S.fav); DH.bump(); }, saveOrders = () => { LS.set('orders', S.orders.slice(0, 40)); DH.bump(); }, saveForm = () => LS.set('form', { nama: S.form.nama, no_wa: S.form.no_wa, metode: S.form.metode });
 
 /* ---------- data katalog ---------- */
 const ukuranList = () => { try { return JSON.parse(DH.set('UKURAN') || '[]'); } catch (e) { return []; } };
@@ -51,19 +51,19 @@ function hitung(items) {
 }
 
 /* ---------- BERANDA ---------- */
-function grupCard(g) {
+function grupCard(g, i) {
   const fav = S.fav.includes(g.jenis), lb = labelGrup(g), habis = g.tersedia <= 0;
   return '<div class="pcard glass" role="button" tabindex="0" data-act="open" data-j="' + esc(g.jenis) + '" aria-label="' + esc(g.jenis) + ', mulai ' + rp(g.hargaMin) + ' per kilogram">' +
     '<div class="row between"><span class="chip ' + lb[1] + '" style="' + (lb[0] ? '' : 'visibility:hidden') + '">' + esc(lb[0] || '-') + '</span>' +
     '<button class="fav-btn' + (fav ? ' on' : '') + '" data-act="fav" data-j="' + esc(g.jenis) + '" aria-label="' + (fav ? 'Hapus ' : 'Tambah ') + esc(g.jenis) + (fav ? ' dari' : ' ke') + ' favorit" aria-pressed="' + fav + '">' + ic('heart', fav ? 'fill' : '') + '</button></div>' +
-    thumb(g) + '<div class="row between" style="align-items:flex-end"><div class="col grow" style="gap:2px"><h3 class="h-sm" style="font-size:15px;line-height:20px">' + esc(g.jenis) + '</h3>' +
+    thumb(g, false, '', i < 2) + '<div class="row between" style="align-items:flex-end"><div class="col grow" style="gap:2px"><h3 class="h-sm" style="font-size:15px;line-height:20px">' + esc(g.jenis) + '</h3>' +
     '<span class="gold num" style="font-weight:600">' + rp(g.hargaMin) + '<span class="muted tiny">/kg</span></span></div>' +
     '<button class="add-btn" data-act="quick" data-j="' + esc(g.jenis) + '" aria-label="Tambah ' + esc(g.jenis) + ' ke keranjang"' + (habis ? ' disabled style="opacity:.4"' : '') + '>' + ic('plus') + '</button></div></div>';
 }
 function daftarHtml() {
   const q = S.q.trim().toLowerCase();
   const l = grupJenis().filter(g => (S.cat === 'Semua' || g.jenis === S.cat) && (!q || g.jenis.toLowerCase().indexOf(q) > -1) && g.rows.some(r => (!S.fUk || r.ukuran === S.fUk) && (!S.fHarga || r.harga_jual_kg <= S.fHarga)));
-  return l.length ? l.map(grupCard).join('') : '<div class="empty" style="min-width:100%">' + ic('search', 'lg') + '<p>Durian tidak ditemukan.</p></div>';
+  return l.length ? l.map((g, i) => grupCard(g, i)).join('') : '<div class="empty" style="min-width:100%">' + ic('search', 'lg') + '<p>Durian tidak ditemukan.</p></div>';
 }
 DH.daftarHtml = daftarHtml;
 RENDER.home = function () {
@@ -230,11 +230,24 @@ function refresh(diam) {
   api('getOrders', { daftar: l.map(o => ({ no_transaksi: o.no_transaksi, token_akses: o.token_akses })) }, d => { d.ditemukan.forEach(ganti); saveOrders(); DH.renderChrome(); if (S.view === 'orders') RENDER.orders(); if (!diam) toast('Status diperbarui', 'ok'); }, e => { if (!diam) toast(e.message, 'bad'); }, { publik: true });
 }
 DH.refreshOrders = refresh;
-ACT.invoice = d => { const o = S.orders.find(x => x.no_transaksi === d.k); if (!o) return; toast('Menyiapkan invoice…'); api('invoicePelanggan', { no_transaksi: o.no_transaksi, token_akses: o.token_akses, no_wa: o._wa }, r => DH.unduh(r.nama_berkas, r.base64), null, { publik: true, timeout: 60000 }); };
+const _inv = {};   // PDF yang sudah dibuat disimpan di memori: unduh ulang = instan
+ACT.invoice = (d, el) => {
+  const o = S.orders.find(x => x.no_transaksi === d.k); if (!o) return;
+  const kunci = o.no_transaksi + '|' + o.status_pesanan + '|' + o.total_akhir + '|' + o.status_bayar;
+  if (_inv[kunci]) { DH.unduh(_inv[kunci].nama_berkas, _inv[kunci].base64); return; }
+  const lbl = el.innerHTML; el.disabled = true; el.innerHTML = '<span class="spin"></span> Menyiapkan PDF…';
+  const pulih = () => { el.disabled = false; el.innerHTML = lbl; };
+  api('invoicePelanggan', { no_transaksi: o.no_transaksi, token_akses: o.token_akses, no_wa: o._wa }, r => { _inv[kunci] = r; pulih(); DH.unduh(r.nama_berkas, r.base64); }, e => { pulih(); toast(e.message, 'bad'); }, { publik: true, timeout: 60000 });
+};
 function kirimBukti(no, file, input) {
   const o = S.orders.find(x => x.no_transaksi === no); if (!o) return;
-  const lbl = input.closest('label'); if (lbl) lbl.innerHTML = '<span class="spin"></span> Mengunggah…';
-  DH.kompres(file, 1400).then(url => api('uploadBukti', { no_transaksi: no, token_akses: o.token_akses, no_wa: o._wa, data_url: url }, d => { ganti(d); saveOrders(); RENDER.orders(); toast('Bukti pembayaran terkirim', 'ok'); }, e => { RENDER.orders(); toast(e.message, 'bad'); }, { publik: true, timeout: 60000 })).catch(e => { RENDER.orders(); toast(e.message, 'bad'); });
+  const lbl = input.closest('label'); if (lbl) lbl.innerHTML = '<span class="spin"></span> Memperkecil gambar…';
+  DH.kompres(file, 1400).then(url => {
+    const lama = { status_pesanan: o.status_pesanan, ada_bukti: o.ada_bukti };
+    o.status_pesanan = 'Menunggu Verifikasi'; o.ada_bukti = true; saveOrders(); RENDER.orders(); toast('Bukti terkirim, menunggu verifikasi', 'ok');   // langsung tampil; server menyusul di latar belakang
+    api('uploadBukti', { no_transaksi: no, token_akses: o.token_akses, no_wa: o._wa, data_url: url }, d => { Object.assign(o, d); saveOrders(); if (S.view === 'orders') RENDER.orders(); },
+      e => { Object.assign(o, lama); saveOrders(); if (S.view === 'orders') RENDER.orders(); toast('Bukti belum terkirim: ' + e.message, 'bad'); }, { publik: true, timeout: 60000 });
+  }).catch(e => { RENDER.orders(); toast(e.message, 'bad'); });
 }
 DH.kirimBukti = kirimBukti;
 FORMS.cek = f => {

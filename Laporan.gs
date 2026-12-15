@@ -33,15 +33,18 @@ function ringkasan_(dari, sampai) {
 function hariMundur_(n) { return tglStr_(new Date(Date.now() - n * 86400000)); }
 
 function dashboard() {
-  const hari = hariIni_(), r = ringkasan_(hari, hari), h = hitungStok_(), batas = N(pengaturan_().STOK_MENIPIS), pm = petaProduk_();
+  const hari = hariIni_(), L = dataLunas_(hariMundur_(6), hari), h = hitungStok_(), batas = N(pengaturan_().STOK_MENIPIS), pm = petaProduk_();
+  const hariIniL = L.filter(function (x) { return x.tgl === hari; });
+  const omzet = hariIniL.reduce(function (a, x) { return a + x.omzet; }, 0), modal = hariIniL.reduce(function (a, x) { return a + x.modal; }, 0);
+  const labaKotor = omzet - modal, labaBersih = labaKotor - totalPengeluaran_(hari, hari) - nilaiRusak_(hari, hari);
   let buah = 0, kg = 0; const menipis = [];
   Object.keys(h).forEach(function (id) {
     if (!pm[id] || !jadi_(pm[id].aktif)) return;
     buah += Math.max(0, h[id].tersedia); kg += Math.max(0, h[id].kg);
     if (h[id].tersedia <= batas) menipis.push({ produk: pm[id].jenis + ' ' + pm[id].ukuran, tersedia: h[id].tersedia });
   });
-  const seri = []; for (let i = 6; i >= 0; i--) { const t = hariMundur_(i); seri.push({ tgl: t, omzet: ringkasan_(t, t).omzet }); }
-  return { omzet: r.omzet, transaksi: r.transaksi, laba_bersih: r.laba_bersih, laba_kotor: r.laba_kotor, stok_buah: buah, stok_kg: kg2_(kg), menipis: menipis, antrian: antrian(), seri7: seri };
+  const seri = []; for (let i = 6; i >= 0; i--) { const t = hariMundur_(i); seri.push({ tgl: t, omzet: L.filter(function (x) { return x.tgl === t; }).reduce(function (a, x) { return a + x.omzet; }, 0) }); }
+  return { omzet: omzet, transaksi: hariIniL.length, laba_bersih: labaBersih, laba_kotor: labaKotor, stok_buah: buah, stok_kg: kg2_(kg), menipis: menipis, antrian: antrian(), seri7: seri };
 }
 
 function awalMinggu_(tgl) { const d = new Date(tgl + 'T12:00:00'); d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); return tglStr_(d); }

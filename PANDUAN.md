@@ -1,4 +1,4 @@
-# DURIAN HOUSE v1.0 — Backend GAS (REST API) + Frontend GitHub Pages
+# DURIAN HOUSE v1.1 — Backend GAS (REST API) + Frontend GitHub Pages
 
 Berdasarkan PRD Final v1.0 (13 Des 2026) dan desain Stitch. Arsitektur mengikuti skill **gas-pro-api** dan **github-pages-deploy-guide**.
 
@@ -63,3 +63,37 @@ Diuji otomatis dengan simulator GAS + DOM tiruan: **80 pemeriksaan backend** (st
 - Tanggal/jam keliru: pastikan `appsscript.json` terpasang (zona Asia/Makassar).
 - CSS/JS 404 di Pages: struktur folder rata; pastikan `css/` dan `js/` ada.
 - Foto produk tidak muncul: berkas harus di folder *Foto Produk* (dibagikan via link); aplikasi otomatis memakai ilustrasi bila gagal.
+
+
+## G. Upgrade kecepatan (skill gas-instant-ux)
+
+**Frontend**
+- Halaman dirender sekali dan hanya dirender ulang bila datanya berubah; halaman lain dipra-render saat browser menganggur. Pindah tab = 0 ms, 0 request; posisi scroll tiap halaman diingat.
+- Katalog tampil instan dari cache perangkat lalu disegarkan di latar belakang; permintaan katalog bersamaan digabung jadi satu.
+- Login staf = 2 request (`login` + `stafAwal`) yang mengisi SEMUA tab sekaligus; setelah itu pindah menu tanpa jaringan. Data dianggap segar 30 dtk (pesanan/stok/dasbor) dan 120 dtk (lainnya), lalu disegarkan diam-diam.
+- Optimistic UI + rollback: ubah status, batal, timbang, terima bayar, stok masuk/rusak/koreksi, pengeluaran, edit produk, dan unggah bukti tampil seketika; bila server menolak, tampilan dipulihkan dan pesan error muncul.
+- Kasir: keranjang langsung bersih dan struk tampil seketika ("MENYIMPAN…", tombol cetak aktif setelah server konfirmasi). Kunci idempotensi mencegah transaksi ganda saat kirim-ulang.
+- Modul kasir/owner (±22 KB gzip) hanya diunduh saat "Masuk Staf" (di-prefetch saat idle). Pelanggan memuat ±24 KB gzip.
+- Service Worker menyimpan cangkang aplikasi → buka ulang instan. **Naikkan `VERSI` di `sw.js` setiap kali Anda mengubah berkas frontend.**
+- Hilangkan jeda ketuk 300 ms (`touch-action: manipulation`), transisi halaman 100 ms.
+
+**Backend**
+- Tulis menjaga memo tetap koheren (tidak membaca ulang tabel hanya untuk menyusun respons), update baris tanpa baca, detail berurutan ditulis dalam satu panggilan, mutasi stok batch.
+- Cache server: pengguna/sesi (5 mnt), pengaturan & produk (10 mnt), stok (diperbarui inkremental), antrian (20 dtk), status pesanan pelanggan (30 dtk, dibersihkan saat berubah).
+- Aksi staf mengembalikan "patch" kecil, bukan seluruh pesanan.
+
+**Pengukuran (panggilan Sheets API per permintaan; proksi latensi GAS)**
+| Aksi | Sebelum | Sesudah |
+|---|---|---|
+| Buat pesanan (createOrder) | 16 | 10 |
+| Timbang | 19 | 7 |
+| Terima pembayaran | 18 | 9 |
+| Ubah status | 10 | 4 |
+| POS checkout | 22 | 12 |
+| Polling pelanggan berikutnya | 5 | 0 |
+| Muat semua tab staf | 9 permintaan / 38 panggilan | 1 permintaan / 8 panggilan |
+
+**Catatan**
+- Mengubah sheet Produk/Pengaturan langsung di Google Sheets baru terbaca server paling lama 10 menit (cache). Ubah lewat aplikasi agar seketika.
+- Permintaan pertama setelah GAS lama tidak dipakai (cold start) tetap bisa 1–3 detik; UI optimistis menyembunyikannya untuk aksi staf, tetapi tidak bisa dihilangkan untuk pemuatan pertama.
+- Setelah upgrade: tempel ulang 6 file `.gs`, lalu Deploy → Manage deployments → Edit → **New version**. Upload ulang folder `frontend/` ke GitHub (`git add . && git commit && git push`).

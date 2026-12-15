@@ -3,10 +3,16 @@
 'use strict';
 const { $, $$, esc, rp, kgf, ic, S, api, toast, go, RENDER, ACT, openModal, closeModal, mHead, tanya } = DH;
 const ST = S.staf, FORMS = DH.FORMS = DH.FORMS || {}, PANEL = DH.PANEL = {}, LOAD = DH.LOAD = {};
-ST.d = {}; ST.muat = {}; ST.lastTerbaru = '';
+ST.d = {}; ST.muat = {}; ST.t = {}; ST.lastTerbaru = '';
 const TAB = { owner: ['dash', 'kasir', 'pesanan', 'produk', 'stok', 'pelanggan', 'pengeluaran', 'laporan', 'pengguna', 'pengaturan'], kasir: ['kasir', 'pesanan', 'stok', 'pelanggan'] };
 const LABEL = { dash: ['Dasbor', 'chart'], kasir: ['Kasir', 'bag'], pesanan: ['Pesanan', 'receipt'], produk: ['Produk', 'package'], stok: ['Stok', 'layers'], pelanggan: ['Pelanggan', 'user'], pengeluaran: ['Pengeluaran', 'wallet'], laporan: ['Laporan', 'file'], pengguna: ['Pengguna', 'lock'], pengaturan: ['Pengaturan', 'settings'] };
 const adaTab = t => (TAB[ST.peran] || []).indexOf(t) > -1;
+/** Data dianggap segar selama umurnya < batas: perpindahan menu TIDAK memicu jaringan; tampilan lama langsung dipakai. */
+DH.stale = (k, ms) => !ST.d[k] || Date.now() - (ST.t[k] || 0) > ms;
+DH.kotor = function () { Array.prototype.forEach.call(arguments, k => { ST.t[k] = 0; }); };   // tandai usang → disegarkan diam-diam saat dibuka
+DH.antrianLokal = () => { const l = ST.d.pesanan ? ST.d.pesanan.pesanan : []; const a = { menunggu_timbang: 0, menunggu_verifikasi: 0, menunggu_bayar: 0, terbaru: (ST.d.antrian || {}).terbaru || '' };
+  l.forEach(o => { if (o.status_pesanan === 'Menunggu Timbang') a.menunggu_timbang++; else if (o.status_pesanan === 'Menunggu Verifikasi') a.menunggu_verifikasi++; else if (o.status_pesanan === 'Menunggu Pembayaran') a.menunggu_bayar++; });
+  a.total = a.menunggu_timbang + a.menunggu_verifikasi; ST.d.antrian = a; if (ST.d.pesanan) ST.d.pesanan.antrian = a; };
 DH.adaTab = adaTab;
 
 /* ---------- login / logout ---------- */
@@ -16,12 +22,23 @@ ACT.stafLogin = () => {
 FORMS.login = f => {
   const b = $('#loginBtn'); b.disabled = true; b.innerHTML = '<span class="spin"></span> Memeriksa…';
   api('login', { username: $('#uInp', f).value, pin: $('#pinInp', f).value }, d => {
-    Object.assign(ST, { token: d.token, user: d.username, peran: d.peran, tab: d.peran === 'owner' ? 'dash' : 'kasir', d: {}, muat: {}, pos: null });
-    closeModal(true); go('staf'); toast('Selamat datang, ' + d.username, 'ok');
-    LOAD.stok(); LOAD.pesanan(); if (d.peran === 'owner') LOAD.dash();
+    Object.assign(ST, { token: d.token, user: d.username, peran: d.peran, tab: d.peran === 'owner' ? 'dash' : 'kasir', d: {}, muat: {}, t: {}, pos: null });
+    closeModal(true); go('staf'); toast('Selamat datang, ' + d.username, 'ok');   // panel tampil seketika (kerangka), data menyusul
+    DH.stafAwal();
   }, e => { b.disabled = false; b.textContent = 'Masuk'; $('#loginErr').innerHTML = '<p class="err-msg">' + ic('alert', 'sm') + esc(e.message) + '</p>'; const p = $('#pinInp'); p.value = ''; p.focus(); }, { publik: true });
 };
-function keluarLokal() { Object.assign(ST, { token: '', user: '', peran: '', d: {}, muat: {}, pos: null }); closeModal(true); go('home'); }
+/** SATU permintaan mengisi semua tab (stok, pesanan, dasbor, produk, pelanggan, laporan, ...). Setelah ini pindah menu = 0 ms. */
+DH.stafAwal = () => {
+  ST.muat.awal = true; const token = ST.token;
+  api('stafAwal', {}, d => {
+    if (ST.token !== token) return;
+    Object.keys(d).forEach(k => { if (k !== 'waktu') { ST.d[k] = d[k]; ST.t[k] = Date.now(); } });
+    if (d.pesanan) { ST.d.antrian = d.pesanan.antrian; ST.lastTerbaru = d.pesanan.antrian.terbaru; }
+    if (d.pengaturan) { try { ST.ukEdit = JSON.parse(d.pengaturan.UKURAN || '[]'); } catch (e) { ST.ukEdit = []; } }
+    ST.muat.awal = false; DH.renderStafBody();
+  }, e => { ST.muat.awal = false; toast(e.message, 'bad'); LOAD.stok(); LOAD.pesanan(); if (ST.peran === 'owner') LOAD.dash(); });
+};
+function keluarLokal() { Object.assign(ST, { token: '', user: '', peran: '', d: {}, muat: {}, t: {}, pos: null }); closeModal(true); go('home'); }
 ACT.stafKeluar = () => { api('logout', {}, DH.noop, DH.noop); keluarLokal(); toast('Anda telah keluar.', 'ok'); };
 DH.HOOK.sesiHabis = () => { keluarLokal(); toast('Sesi berakhir. Silakan masuk lagi.', 'bad'); };
 ACT.gantiPin = () => DH.bukaForm({ judul: 'Ganti PIN', fields: [{ k: 'pin_lama', label: 'PIN lama', type: 'password', req: 1 }, { k: 'pin_baru', label: 'PIN baru (6–12 digit)', type: 'password', req: 1 }], simpan: (v, ok, gagal) => api('gantiPin', v, () => { ok(); toast('PIN diganti', 'ok'); }, e => gagal(e.message)) });
@@ -46,24 +63,31 @@ RENDER.staf = function () {
 };
 DH.renderStafBody = () => { if (S.view === 'staf') { renderNav(); renderBody(); } };
 DH.renderStafNav = renderNav;
-ACT.sTab = d => { if (!adaTab(d.t)) return; ST.tab = d.t; renderNav(); renderBody(); window.scrollTo(0, 0); if (LOAD[d.t]) LOAD[d.t](); };
+const UMUR = { pesanan: 30000, kasir: 30000, stok: 30000, dash: 30000, laporan: 60000 };
+ACT.sTab = d => {
+  if (!adaTab(d.t)) return; ST.tab = d.t; renderNav(); renderBody(); window.scrollTo(0, 0);   // 0 ms: dirender dari data yang sudah ada
+  const kunci = d.t === 'kasir' ? 'stok' : d.t;
+  if (LOAD[d.t] && !ST.muat.awal && DH.stale(kunci, UMUR[d.t] || 120000)) LOAD[d.t]();          // hanya bila usang → diam-diam di latar belakang
+};
 /** Muat data ke ST.d[kunci]; tampilan lama tetap dipakai selama memuat (stale-while-revalidate). */
 function muat(kunci, aksi, data, selesai) {
   ST.muat[kunci] = true;
-  api(aksi, data || {}, d => { ST.muat[kunci] = false; ST.d[kunci] = selesai ? selesai(d) : d; if (S.view === 'staf') { renderNav(); if (ST.tab === kunci || (kunci === 'stok' && ST.tab === 'kasir') || (kunci === 'pesanan' && ST.tab === 'pesanan')) renderBody(); } }, e => { ST.muat[kunci] = false; toast(e.message, 'bad'); if (S.view === 'staf' && ST.tab === kunci) renderBody(); });
+  api(aksi, data || {}, d => { ST.muat[kunci] = false; ST.d[kunci] = selesai ? selesai(d) : d; ST.t[kunci] = Date.now(); if (S.view === 'staf') { renderNav(); if (ST.tab === kunci || (kunci === 'stok' && ST.tab === 'kasir') || (kunci === 'pesanan' && ST.tab === 'pesanan')) renderBody(); } }, e => { ST.muat[kunci] = false; toast(e.message, 'bad'); if (S.view === 'staf' && ST.tab === kunci) renderBody(); });
 }
 DH.muatStaf = muat;
 const skel = () => '<div class="skel"></div><div class="skel"></div>';
 DH.skel = skel;
 LOAD.stok = () => muat('stok', 'stokRingkas');
-LOAD.pesanan = () => muat('pesanan', 'listPesanan', { status: (ST.fStatus && ST.fStatus !== 'Perlu' && ST.fStatus !== 'Aktif') ? ST.fStatus : 'Semua', q: ST.qPesanan || '' }, d => { ST.d.antrian = d.antrian; ST.lastTerbaru = d.antrian.terbaru; return d; });
+LOAD.pesanan = () => muat('pesanan', 'listPesanan', { status: 'Semua' }, d => { ST.d.antrian = d.antrian; ST.lastTerbaru = d.antrian.terbaru; return d; });
 LOAD.dash = () => muat('dash', 'dashboard');
 LOAD.kasir = () => LOAD.stok();
 setInterval(() => {   // PRD §6: pemeriksaan pesanan baru tiap 30–60 detik saat layar staf aktif
   if (S.view !== 'staf' || !ST.token || document.visibilityState !== 'visible') return;
   api('antrian', {}, a => {
-    const baru = a.terbaru && a.terbaru > ST.lastTerbaru; ST.d.antrian = a; renderNav();
-    if (baru) { ST.lastTerbaru = a.terbaru; toast('Pesanan baru masuk', 'ok'); if (ST.tab === 'pesanan') LOAD.pesanan(); }
+    const lokal = ST.d.antrian, baru = a.terbaru && a.terbaru > ST.lastTerbaru, beda = lokal && (lokal.total !== a.total || lokal.menunggu_bayar !== a.menunggu_bayar);
+    ST.d.antrian = a; renderNav();
+    if (baru) { ST.lastTerbaru = a.terbaru; toast('Pesanan baru masuk', 'ok'); }
+    if (baru || beda) { if (ST.tab === 'pesanan') LOAD.pesanan(); else ST.t.pesanan = 0; }   // perubahan dari perangkat lain → daftar disegarkan
   }, DH.noop);
 }, 45000);
 
@@ -101,12 +125,20 @@ DH.cetakStruk = v => {
 };
 ACT.cetak = () => DH.cetakStruk(DH.struk);
 ACT.pdfStaf = d => { toast('Menyiapkan PDF…'); api('invoiceStaf', { no_transaksi: d.no }, r => DH.unduh(r.nama_berkas, r.base64), null, { timeout: 60000 }); };
-function bukaStruk(v, judul) {
-  DH.struk = v;
+function strukAksi(v) {
   const tot = v.total_akhir != null ? v.total_akhir : v.total_perkiraan;
   const wa = v.no_wa ? DH.waLink(v.no_wa, 'Terima kasih sudah berbelanja di ' + DH.set('NAMA_TOKO') + '.\nNo: ' + v.no_transaksi + '\nTotal: ' + rp(tot) + ' (' + v.metode + ')\nSelamat menikmati durian!') : '';
-  openModal(mHead(judul || 'Struk') + '<div class="struk-prev">' + strukHtml(v) + '</div><div class="row wrap"><button class="btn btn-gold grow" data-act="cetak">' + ic('printer', 'sm') + 'Cetak</button><button class="btn btn-ghost grow" data-act="pdfStaf" data-no="' + esc(v.no_transaksi) + '">' + ic('file', 'sm') + 'PDF</button>' + (wa ? '<a class="btn btn-ghost grow" target="_blank" rel="noopener" href="' + esc(wa) + '">' + ic('phone', 'sm') + 'WhatsApp</a>' : '') + '</div><button class="btn btn-ghost" data-act="closeModal">Selesai</button>', 'Struk', 'sheet-struk');
+  return '<div class="row wrap"><button class="btn btn-gold grow" data-act="cetak">' + ic('printer', 'sm') + 'Cetak</button><button class="btn btn-ghost grow" data-act="pdfStaf" data-no="' + esc(v.no_transaksi) + '">' + ic('file', 'sm') + 'PDF</button>' + (wa ? '<a class="btn btn-ghost grow" target="_blank" rel="noopener" href="' + esc(wa) + '">' + ic('phone', 'sm') + 'WhatsApp</a>' : '') + '</div>';
 }
+/** opt.tunggu: struk tampil SEKETIKA dari data lokal; tombol cetak aktif begitu server mengonfirmasi (biasanya 1–2 dtk). */
+function bukaStruk(v, judul, opt) {
+  DH.struk = v; const tunggu = opt && opt.tunggu;
+  openModal(mHead(judul || 'Struk') + '<div class="struk-prev">' + strukHtml(v) + '</div><div id="strukAksi">' + (tunggu ? '<div class="row"><button class="btn btn-gold grow" disabled><span class="spin"></span> Menyimpan transaksi…</button></div>' : strukAksi(v)) + '</div><button class="btn btn-ghost" data-act="closeModal">Selesai</button>', 'Struk', 'sheet-struk');
+}
+DH.strukSiap = (lama, baru) => {   // hanya bila modal struk yang sama masih terbuka
+  if (DH.struk !== lama || !$('#strukAksi')) return false;
+  DH.struk = baru; $('.struk-prev').innerHTML = strukHtml(baru); $('#strukAksi').innerHTML = strukAksi(baru); return true;
+};
 DH.bukaStruk = bukaStruk;
 
 /* ---------- KASIR / POS ---------- */
@@ -169,14 +201,47 @@ ACT.posPelHapus = () => { pos().pel = null; posSegarkan(); };
 ACT.posPelPilih = d => { const p = pos(), x = p.pelHasil.find(h => h.id_pelanggan === d.id); if (x) { p.pel = { nama: x.nama, no_wa: x.no_wa }; posSegarkan(); } };
 ACT.posPelBaru = () => DH.bukaForm({ judul: 'Pelanggan Baru', fields: [{ k: 'nama', label: 'Nama', req: 1, maxlength: 60 }, { k: 'no_wa', label: 'Nomor WhatsApp', type: 'tel', req: 1 }],
   simpan: (v, ok, gagal) => api('simpanPelanggan', v, r => { pos().pel = { nama: r.nama, no_wa: r.no_wa }; ok(); posSegarkan(); toast('Pelanggan tersimpan', 'ok'); }, e => gagal(e.message)) });
+function strukLokal(p, t, stok) {
+  return { no_transaksi: 'MENYIMPAN…', waktu: new Date().toISOString(), sumber: 'KASIR', dibuat_oleh: ST.user, nama: p.pel ? p.pel.nama : '', no_wa: p.pel ? p.pel.no_wa : '', metode: p.metode, status_bayar: 'Lunas', status_pesanan: 'Selesai',
+    diskon: t.promo + t.manual, total_akhir: t.total, total_perkiraan: t.total, uang_diterima: p.metode === 'Tunai' ? t.diterima : undefined, kembalian: p.metode === 'Tunai' ? t.kembali : undefined,
+    items: p.baris.map(b => { const pr = stok.produk.find(x => x.id_produk === b.id), kg = Number(b.kg); return { id_produk: b.id, jenis: pr.jenis, ukuran: pr.ukuran, kupas: b.kupas, jumlah_buah: b.buah, kg_aktual: kg, harga_kg: pr.harga_jual_kg, subtotal: Math.round(pr.harga_jual_kg * kg) }; }) };
+}
+function geser(stok, items, tanda) { items.forEach(b => { const pr = stok.produk.find(x => x.id_produk === (b.id || b.id_produk)); if (pr) { pr.tersedia += tanda * (b.buah || b.jumlah_buah); pr.buah += tanda * (b.buah || b.jumlah_buah); } }); }
+function pulihPos(simpan) {
+  const p = pos();
+  if (!p.baris.length) { ST.pos = simpan; } else simpan.baris.forEach(b => { const a = p.baris.find(x => x.id === b.id); a ? a.buah += b.buah : p.baris.push(b); });
+  if (S.view === 'staf' && ST.tab === 'kasir') renderBody();
+}
+/** Kasir optimistis: keranjang langsung bersih (kasir bisa melayani pelanggan berikutnya) & struk tampil seketika.
+ *  Kunci idempotensi (idem) memastikan kirim-ulang tidak pernah membuat transaksi ganda. */
+function kirimPos(payload, simpan, vTmp, stok) {
+  api('posCheckout', payload, v => {
+    DH.kotor('dash', 'laporan', 'pelanggan'); ST.t.stok = 0;
+    if (ST.d.pesanan) { ST.d.pesanan.pesanan.unshift(v); }
+    DH.strukSiap(vTmp, v); toast('Transaksi ' + v.no_transaksi + ' tersimpan', 'ok');
+    LOAD.stok();
+  }, e => {
+    if (e.jaringan) {   // hasil tidak diketahui: tawarkan kirim ulang AMAN (kunci sama) atau batalkan
+      closeModal(true);
+      openModal(mHead('Transaksi belum terkonfirmasi') + '<p>' + esc(e.message) + ' Transaksi mungkin sudah tersimpan. <b>Kirim ulang aman</b>: tidak akan tercatat ganda.</p><div class="row"><button class="btn btn-ghost grow" id="posPulih">Kembalikan ke Keranjang</button><button class="btn btn-gold grow" id="posUlang">Kirim Ulang</button></div>', 'Konfirmasi transaksi');
+      $('#posUlang').addEventListener('click', () => { closeModal(true); DH.struk = vTmp; bukaStruk(vTmp, 'Transaksi Selesai', { tunggu: true }); kirimPos(payload, simpan, vTmp, stok); });
+      $('#posPulih').addEventListener('click', () => { closeModal(); geser(stok, simpan.baris, 1); pulihPos(simpan); toast('Keranjang dikembalikan. Cek dulu daftar pesanan sebelum mengulang.'); });
+      return;
+    }
+    closeModal(); geser(stok, simpan.baris, 1); pulihPos(simpan); toast(e.message, 'bad'); LOAD.stok();
+  });
+}
 ACT.posBayar = () => {
   const p = pos(); if (p.busy) return;
   if (!p.baris.length) { toast('Keranjang kasir kosong.', 'bad'); return; }
   const bad = p.baris.find(b => !(Number(b.kg) > 0)); if (bad) { toast('Isi berat timbangan untuk semua baris.', 'bad'); return; }
   const t = hitungPos(); if (p.metode === 'Tunai' && t.kembali < 0) { toast('Uang diterima kurang dari total.', 'bad'); return; }
-  p.busy = true; posSegarkan();
-  api('posCheckout', { items: p.baris.map(b => ({ id_produk: b.id, jumlah_buah: b.buah, kg_aktual: Number(b.kg), kupas: b.kupas })), diskon_manual: t.manual, metode: p.metode, uang_diterima: p.metode === 'Tunai' ? t.diterima : undefined, pelanggan: p.pel || undefined, catatan: p.catatan },
-    v => { ST.pos = null; renderBody(); toast('Transaksi ' + v.no_transaksi + ' selesai', 'ok'); bukaStruk(v, 'Transaksi Selesai'); LOAD.stok(); },
-    e => { p.busy = false; posSegarkan(); toast(e.message, 'bad'); if (/stok/i.test(e.message)) LOAD.stok(); });
+  const stok = ST.d.stok, simpan = { baris: JSON.parse(JSON.stringify(p.baris)), q: p.q || '', jenis: p.jenis || 'Semua', diskon: p.diskon, metode: p.metode, diterima: p.diterima, pel: p.pel, pelQ: '', pelHasil: [], catatan: p.catatan, busy: false };
+  const payload = { items: p.baris.map(b => ({ id_produk: b.id, jumlah_buah: b.buah, kg_aktual: Number(b.kg), kupas: b.kupas })), diskon_manual: t.manual, metode: p.metode, uang_diterima: p.metode === 'Tunai' ? t.diterima : undefined, pelanggan: p.pel || undefined, catatan: p.catatan, idem: DH.uuid() };
+  const vTmp = strukLokal(p, t, stok);
+  geser(stok, simpan.baris, -1);          // stok di layar langsung berkurang
+  ST.pos = null; renderBody();            // keranjang bersih seketika
+  bukaStruk(vTmp, 'Transaksi Selesai', { tunggu: true });
+  kirimPos(payload, simpan, vTmp, stok);
 };
 })();

@@ -3,9 +3,13 @@
 const PENGATURAN_PUBLIK = ['NAMA_TOKO', 'TAGLINE', 'ALAMAT', 'WA_TOKO', 'REKENING_BANK', 'REKENING_NOMOR', 'REKENING_NAMA', 'ID_QRIS', 'RESERVASI_JAM', 'JAM_AMBIL', 'KATEGORI', 'UKURAN', 'STOK_MENIPIS', 'LEBAR_STRUK', 'ZONA'];
 const PENGATURAN_SEMUA = PENGATURAN_PUBLIK.concat(['BATAS_DISKON_KASIR']);
 
+/** Pengaturan & produk di-cache server (10 menit); di-invalidate saat Owner mengubahnya. */
 function pengaturan_() {
+  const c = CacheService.getScriptCache(), h = c.get('dh_peng');
+  if (h) return JSON.parse(h);
   const m = {};
   bacaTabel_('Pengaturan').forEach(function (r) { m[r.kunci] = String(r.nilai); });
+  try { c.put('dh_peng', JSON.stringify(m), 600); } catch (e) { /* abaikan */ }
   return m;
 }
 function ukuranList_() { try { return JSON.parse(pengaturan_().UKURAN || '[]'); } catch (e) { return []; } }
@@ -20,7 +24,14 @@ function promoPersen_(p, hari) {
   if (p.promo_selesai && String(p.promo_selesai) < hari) return 0;
   return x;
 }
-function petaProduk_() { const m = {}; bacaTabel_('Produk').forEach(function (p) { m[p.id_produk] = p; }); return m; }
+function petaProduk_() {
+  const c = CacheService.getScriptCache(), h = c.get('dh_prod');
+  if (h) return JSON.parse(h);
+  const m = {};
+  bacaTabel_('Produk').forEach(function (p) { m[p.id_produk] = p; });
+  try { c.put('dh_prod', JSON.stringify(m), 600); } catch (e) { /* >100 KB: lewati cache */ }
+  return m;
+}
 
 /** GET publik. Katalog (10 mnt) dan stok tersedia (60 dtk) di-cache terpisah; modal tidak pernah dikirim. */
 function getCatalog() {
@@ -40,11 +51,11 @@ function getCatalog() {
     try { c.put('dh_katalog', JSON.stringify(kat), 600); } catch (e) { /* >100 KB: lewati cache */ }
   }
   let stok = c.get('dh_stok');
-  if (stok) stok = JSON.parse(stok);
+  if (stok) stok = JSON.parse(stok).m;
   else {
     stok = {}; const h = hitungStok_();
     Object.keys(h).forEach(function (id) { stok[id] = h[id].tersedia; });
-    try { c.put('dh_stok', JSON.stringify(stok), 60); } catch (e) { /* abaikan */ }
+    try { c.put('dh_stok', JSON.stringify({ t: Date.now(), m: stok }), 60); } catch (e) { /* abaikan */ }
   }
   kat.produk.forEach(function (p) { p.tersedia_buah = stok[p.id_produk] || 0; });
   kat.tanggal = hariIni_();

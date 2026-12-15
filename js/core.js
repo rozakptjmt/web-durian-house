@@ -72,23 +72,35 @@ DH.CAT = DH.LS.get('katalog', { produk: [], pengaturan: {} });
 DH.set = k => (DH.CAT.pengaturan || {})[k] || '';
 
 /* ---------- API (fetch → GAS). POST text/plain agar bebas preflight CORS ---------- */
+const _antri = {};
 DH.api = function (action, data, ok, fail, opt) {
   opt = opt || {};
   const onFail = fail || (x => DH.toast(x.message || 'Terjadi kesalahan.', 'bad'));
   if (!DH.HAS_GAS) { onFail({ message: 'URL backend belum diisi. Buka js/config.js dan isi GAS_URL.' }); return; }
-  const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), opt.timeout || 45000);
-  const req = action === 'getCatalog'
-    ? fetch(DH.GAS_URL + '?action=getCatalog', { signal: ctl.signal })
-    : fetch(DH.GAS_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action: action, data: data || {}, token: opt.publik ? '' : DH.S.staf.token }), signal: ctl.signal });
-  req.then(r => r.json()).then(r => {
-    clearTimeout(timer);
-    if (r && r.success) { (ok || DH.noop)(r.data, r); return; }
-    if (r && r.code === 'SESI' && DH.S.staf.token) { DH.HOOK.sesiHabis && DH.HOOK.sesiHabis(); return; }
-    onFail(r || { message: 'Respon kosong.' });
-  }, e => {
-    clearTimeout(timer);
-    onFail({ message: e && e.name === 'AbortError' ? 'Server terlalu lama merespons. Coba lagi.' : 'Koneksi gagal. Periksa internet Anda.' });
-  });
+  // Permintaan katalog yang bersamaan digabung menjadi satu (hemat kuota & tidak saling timpa).
+  const gabung = action === 'getCatalog';
+  if (gabung) { if (_antri.kat) { _antri.kat.push([ok || DH.noop, onFail]); return; } _antri.kat = [[ok || DH.noop, onFail]]; }
+  const semua = (i, a, b) => { const l = _antri.kat; _antri.kat = null; l.forEach(p => p[i](a, b)); };
+  const sukses = (d, r) => gabung ? semua(0, d, r) : (ok || DH.noop)(d, r);
+  const gagal = x => gabung ? semua(1, x) : onFail(x);
+  let coba = 0;
+  const jalan = () => {
+    const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), opt.timeout || 45000);
+    const req = gabung
+      ? fetch(DH.GAS_URL + '?action=getCatalog', { signal: ctl.signal })
+      : fetch(DH.GAS_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action: action, data: data || {}, token: opt.publik ? '' : DH.S.staf.token }), signal: ctl.signal });
+    req.then(r => r.json()).then(r => {
+      clearTimeout(timer);
+      if (r && r.success) { sukses(r.data, r); return; }
+      if (r && r.code === 'SESI' && DH.S.staf.token) { DH.HOOK.sesiHabis && DH.HOOK.sesiHabis(); return; }
+      gagal(r || { message: 'Respon kosong.' });
+    }, e => {
+      clearTimeout(timer);
+      if (gabung && coba++ < 1 && !(e && e.name === 'AbortError')) { setTimeout(jalan, 600); return; }   // GET aman diulang sekali
+      gagal({ jaringan: true, message: e && e.name === 'AbortError' ? 'Server terlalu lama merespons. Coba lagi.' : 'Koneksi gagal. Periksa internet Anda.' });
+    });
+  };
+  jalan();
 };
 
 /* ---------- toast & modal ---------- */
@@ -172,13 +184,26 @@ DH.bukaForm = spec => {
 DH.theme = () => document.documentElement.getAttribute('data-theme') || 'dark';
 DH.setTheme = t => { document.documentElement.setAttribute('data-theme', t); DH.LS.set('theme', t); };
 DH.PAGES = ['home', 'promo', 'orders', 'fav', 'detail', 'cart', 'staf'];
-DH.go = (v, o) => {
-  const S = DH.S; o = o || {};
+/** Versi data klien. Halaman dirender ulang HANYA bila versinya berubah (halaman yang sama = 0 ms, tanpa kedip gambar). */
+DH.ver = 0; DH.rendered = {}; DH.scroll = {};
+DH.bump = () => { DH.ver++; };
+DH.draw = v => { DH.RENDER[v](); DH.rendered[v] = DH.ver; };   // render + catat versi (tidak dirender ulang sampai data berubah)
+DH.idle = fn => (window.requestIdleCallback ? requestIdleCallback(fn, { timeout: 1500 }) : setTimeout(fn, 250));
+const SELALU = ['detail', 'cart', 'staf'];   // bergantung waktu/state sesaat → selalu segar
+DH.go = (v) => {
+  const S = DH.S;
+  DH.scroll[S.view] = window.scrollY;
   if (v !== S.view && !['detail', 'cart'].includes(S.view)) S.prev = S.view;
   S.view = v;
   DH.PAGES.forEach(p => $('#page-' + p).classList.toggle('active', p === v));
-  (DH.RENDER[v] || DH.noop)(); DH.renderChrome(); window.scrollTo(0, 0);
+  if (SELALU.indexOf(v) > -1 || DH.rendered[v] !== DH.ver) { (DH.RENDER[v] || DH.noop)(); DH.rendered[v] = DH.ver; }
+  DH.renderChrome();
+  window.scrollTo(0, SELALU.indexOf(v) > -1 ? 0 : (DH.scroll[v] || 0));
   if (DH.HOOK.afterGo) DH.HOOK.afterGo(v);
 };
 DH.back = () => DH.go(DH.S.prev && !['detail', 'cart'].includes(DH.S.prev) ? DH.S.prev : 'home');
+/** Pra-render halaman lain saat browser menganggur → klik pertama ke tab mana pun sudah siap (instan). */
+DH.prerender = () => DH.idle(() => ['promo', 'orders', 'fav'].forEach(v => { if (DH.rendered[v] !== DH.ver && DH.S.view !== v) { DH.RENDER[v] && DH.RENDER[v](); DH.rendered[v] = DH.ver; } }));
+// thumb: gambar pertama (di layar) dimuat segera; sisanya lazy
+DH.thumb = (g, big, cls, awal) => '<div class="thumb' + (big ? ' big' : '') + (cls ? ' ' + cls : '') + '">' + (g.foto ? '<img src="' + esc(DH.fotoUrl(g.foto)) + '" alt="' + esc(g.jenis) + '" ' + (awal ? 'loading="eager" fetchpriority="high"' : 'loading="lazy"') + ' decoding="async" data-jenis="' + esc(g.jenis) + '">' : durianSvg(g.jenis)) + '</div>';
 })();

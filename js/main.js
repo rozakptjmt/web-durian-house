@@ -32,11 +32,12 @@ ACT.menu = () => DH.openModal(DH.mHead(DH.set('NAMA_TOKO') || 'DURIAN HOUSE') + 
 /* ---------- katalog: tampil dari cache lokal, segarkan di latar belakang ---------- */
 let _tKat = Date.now(), _gagal = '';
 function terapkan(d) {
-  DH.CAT = d; LS.set('katalog', d); _tKat = Date.now(); _gagal = '';
+  DH.CAT = d; LS.set('katalog', d); _tKat = Date.now(); _gagal = ''; DH.bump();
   const v = S.view, ae = document.activeElement;
-  if (v === 'home') { if (ae && ae.id === 'qInput') { const g = $('#homeGrid'); if (g) g.innerHTML = DH.daftarHtml(); } else DH.RENDER.home(); }
-  else if (v === 'promo' || v === 'fav' || v === 'detail') DH.RENDER[v]();
-  DH.renderChrome();
+  if (v === 'home') { if (ae && ae.id === 'qInput') { const g = $('#homeGrid'); if (g) g.innerHTML = DH.daftarHtml(); DH.rendered.home = DH.ver; } else DH.draw('home'); }
+  else if (v === 'promo' || v === 'fav') DH.draw(v);
+  else if (v === 'detail') DH.RENDER.detail();
+  DH.renderChrome(); DH.prerender();
 }
 function gagalKatalog() { $('#page-home').innerHTML = '<div class="empty">' + ic('alert', 'lg') + '<p>' + esc(_gagal || 'Katalog belum tersedia.') + '</p><button class="btn btn-gold btn-sm" data-act="muatUlang">Coba Lagi</button></div>'; }
 ACT.muatUlang = () => { $('#page-home').innerHTML = '<div class="skel"></div><div class="skel"></div>'; DH.muatKatalog(); };
@@ -90,13 +91,29 @@ document.addEventListener('visibilitychange', () => {
   if (Date.now() - _tKat > 120000) DH.muatKatalog(); DH.refreshOrders(true);
 });
 setInterval(() => { if (S.view === 'orders' && document.visibilityState === 'visible') DH.refreshOrders(true); }, 30000);
-DH.HOOK.afterGo = v => { if (v === 'orders') DH.refreshOrders(true); if (v === 'staf' && DH.LOAD[ST.tab]) DH.LOAD[ST.tab](); };
+DH.HOOK.afterGo = v => { if (v === 'orders') DH.refreshOrders(true); };   // data staf sudah terisi saat login (stafAwal): tak ada muat ulang saat pindah halaman
+
+/* ---------- modul staf: dimuat saat dibutuhkan (pelanggan tidak mengunduh ±22 KB kode kasir/owner) ---------- */
+let _stafMuat = null;
+DH.muatSkripStaf = () => {
+  if (DH.STAF_SIAP) return Promise.resolve();
+  if (_stafMuat) return _stafMuat;
+  const muat = src => new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = () => rej(new Error('gagal ' + src)); document.head.appendChild(s); });
+  _stafMuat = muat('js/staf.js').then(() => muat('js/staf2.js')).then(() => { DH.STAF_SIAP = true; }).catch(e => { _stafMuat = null; throw e; });
+  return _stafMuat;
+};
+ACT.stafLogin = () => {   // stub: setelah modul termuat, staf.js menggantinya dengan versi asli
+  DH.muatSkripStaf().then(() => { if (DH.STAF_SIAP) ACT.stafLogin(); }).catch(() => toast('Gagal memuat modul staf. Periksa koneksi internet.', 'bad'));
+};
+DH.prefetchStaf = () => DH.idle(() => { if (DH.STAF_SIAP) return; ['js/staf.js', 'js/staf2.js'].forEach(u => { const l = document.createElement('link'); l.rel = 'prefetch'; l.href = u; document.head.appendChild(l); }); });
 
 /* ---------- init ---------- */
 (function () {
   const t = DH.LS.get('theme', null); if (t) document.documentElement.setAttribute('data-theme', t);
   if (!DH.HAS_GAS) { _gagal = 'URL backend belum diisi. Buka js/config.js dan isi GAS_URL dengan URL Web App (/exec).'; DH.CAT.produk.length ? (DH.RENDER.home(), DH.renderChrome()) : (gagalKatalog(), DH.renderChrome()); return; }
-  if (DH.CAT.produk.length) DH.RENDER.home();   // tampil instan dari cache perangkat
-  DH.renderChrome(); DH.muatKatalog();
+  if (DH.CAT.produk.length) DH.draw('home');   // tampil instan dari cache perangkat
+  DH.renderChrome(); DH.muatKatalog(); DH.prerender(); DH.prefetchStaf();
+  // Service Worker: cangkang aplikasi (HTML/CSS/JS) dari cache perangkat → buka ulang instan, juga saat sinyal lemah
+  if ('serviceWorker' in navigator && location.protocol === 'https:') window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
 })();
 })();
